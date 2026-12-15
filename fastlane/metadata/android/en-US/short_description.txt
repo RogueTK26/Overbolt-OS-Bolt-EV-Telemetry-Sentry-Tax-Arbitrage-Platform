@@ -1,0 +1,1 @@
+Bolt EV OBD2 telemetry, trip efficiency ledger, battery health & dash companion

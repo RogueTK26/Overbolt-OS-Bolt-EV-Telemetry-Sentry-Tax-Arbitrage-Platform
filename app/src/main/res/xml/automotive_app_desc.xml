@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto capability descriptor required by com.google.android.gms.car.application.
+  Declaring "template" tells the Android Auto host on the 2021 Chevrolet Bolt EV 10.2"
+  head unit (and AAWireless TWO+) to list OverBolt OS in the car app launcher and bind
+  to OverBoltCarAppService.
+-->
+<automotiveApp>
+    <uses name="template" />
+</automotiveApp>

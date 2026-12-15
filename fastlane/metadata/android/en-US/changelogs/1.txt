@@ -1,0 +1,4 @@
+Initial open-source release of OverBolt OS (Apache 2.0):
+- Bolt EV BLE OBD2 telemetry, FIFO energy ledger, IRS Schedule C .xlsx vault, and 96-cell battery health tools.
+- Car Display Theater with A/V sync tuning, toggleable 5 mph driving safety interlock, and Left Google Maps / Right Passenger Video split mode.
+- Token-authenticated ESP32-S3 Sentry Bridge firmware and Amazfit Balance 2 Zepp OS watch companion.

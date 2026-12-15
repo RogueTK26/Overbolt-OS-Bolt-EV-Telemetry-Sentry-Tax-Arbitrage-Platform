@@ -1,0 +1,6 @@
+{
+  "name": "OverBolt OS",
+  "description": "2021 Chevrolet Bolt EV OBD2 telemetry, Prius-style efficiency & FIFO energy ledger, IRS Schedule C mileage audit, DCFC coach, 96-cell battery health, IIWEY N5 dash cam studio, and ESP32-S3 Sentry companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

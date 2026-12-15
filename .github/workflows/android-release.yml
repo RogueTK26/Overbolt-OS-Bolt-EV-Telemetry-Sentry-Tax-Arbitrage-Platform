@@ -1,0 +1,213 @@
+name: Android & Watch Release Build
+
+# Automatically builds the Amazfit Balance 2 Zepp OS 5 watch bundle (.zab + preview .zpk + QR),
+# bundles the offline .zpk inside the Android APK, and publishes everything to GitHub Releases.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-build:
+    name: Build Release Artifacts (Android + Amazfit Balance 2)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify open-source secret & PII hygiene (blocks accidental releases)
+        run: |
+          FAIL=0
+          if [ -f ".env" ] || [ -f "firmware/secrets.h" ] || ls *.jks >/dev/null 2>&1; then
+            echo "::error::Sensitive local file (.env, firmware/secrets.h, or *.jks) is committed in the repository!"
+            FAIL=1
+          fi
+          if [ -d "public/assets/aistudio" ] && [ -n "$(find public/assets/aistudio -type f 2>/dev/null)" ]; then
+            echo "::error::AI Studio chat attachments found in public/assets/aistudio/ — remove before releasing!"
+            FAIL=1
+          fi
+          BAD_FILES=$(find . -maxdepth 4 -not -path './.git/*' \( \
+            -name 'OverBolt_Debug_Log*.txt' -o \
+            -name 'OverBolt_ScheduleC_*.xlsx' -o \
+            -name 'OverBolt_FullVault_Backup_*.json' -o \
+            -name '*.overbolt.json' -o \
+            -name 'Timeline*.json' -o \
+            -name 'ai_studio_code*.txt' -o \
+            -name 'Screenshot_*.jpg' -o \
+            -name 'Screenshot_*.png' -o \
+            -name 'IMG202*.jpg' -o \
+            -name 'YouCut_*.mp4' -o \
+            -name '*.mp4' -o \
+            -name '*.mov' \
+          \) 2>/dev/null || true)
+          if [ -n "$BAD_FILES" ]; then
+            echo "::error::Personal media, debug log, or user export file committed:"
+            echo "$BAD_FILES"
+            FAIL=1
+          fi
+          EMAIL_HITS=$(grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=build --exclude='*.pdf' --exclude='*.jpg' --exclude='*.png' --exclude='*.keystore*' '[a-zA-Z0-9._%+-]+@(gmail|yahoo|outlook|hotmail|icloud|proton|protonmail)\.[a-z]{2,}' . 2>/dev/null || true)
+          if [ -n "$EMAIL_HITS" ]; then
+            echo "::error::Personal email address detected in repository files!"
+            echo "$EMAIL_HITS"
+            FAIL=1
+          fi
+          VIN_HITS=$(grep -rnIE --exclude-dir=.git --exclude-dir=.gradle --exclude-dir=build --exclude='*.pdf' --exclude='*.jpg' --exclude='*.png' --exclude='*.keystore*' '\b1G1F[A-HJ-NPR-Z0-9]{13}\b' . 2>/dev/null || true)
+          if [ -n "$VIN_HITS" ]; then
+            echo "::error::Vehicle VIN detected in repository files!"
+            echo "$VIN_HITS"
+            FAIL=1
+          fi
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Secret & PII hygiene check passed cleanly."
+
+      - name: Compute release versionCode (GitHub Actions expressions do not support + math)
+        id: versioning
+        run: |
+          VER_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          VER_NAME="${GITHUB_REF_NAME}"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Release versionCode=${VER_CODE}, versionName=${VER_NAME}"
+
+      - name: Set up Node.js 22 (Required for headless @zeppos/zeus-cli)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Build Amazfit Balance 2 Zepp OS 5 Companion & Patch Preview ZPK
+        run: |
+          mkdir -p ~/.zepp
+          printf "____user_zepp_com__token=%s\n____user_zepp_com__cname=%s\n____user_zepp_com__userid=%s\n" \
+            "${ZEUS_APP_TOKEN:-local_ci_preview_token}" \
+            "${ZEUS_CNAME:-api-mifit-us2.zepp.com}" \
+            "${ZEUS_USER_ID:-2021026}" > ~/.zepp/.zeus
+          npm install -g @zeppos/zeus-cli
+          cd watch/amazfit-balance-2
+          npm install
+          zeus build
+          node scripts/generate-preview-qr.cjs
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+      - name: Set up JDK 21 (Required for Gradle 9 & AGP 9)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Provision debug keystore
+        env:
+          DEBUG_KEYSTORE_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_SECRET" ]; then
+            echo "$DEBUG_KEYSTORE_SECRET" | base64 --decode > debug.keystore
+          elif [ -f "debug.keystore.base64" ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          elif [ -f ".github/overbolt-ci-debug.b64" ]; then
+            base64 --decode .github/overbolt-ci-debug.b64 > debug.keystore
+          elif [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Set up Gradle with build caching
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run unit tests
+        env:
+          OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
+          OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        env:
+          OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
+          OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Check for optional release signing secrets
+        id: check_signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: Optional signing secrets (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Skipping signed release APK/AAB; Debug APK and Watch ZPK will still be published."
+          fi
+
+      - name: Decode upload keystore and build signed Release APK & AAB
+        if: steps.check_signing.outputs.enabled == 'true'
+        env:
+          OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
+          OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Collect build outputs (Android + Amazfit Balance 2 Watch + QR)
+        run: |
+          mkdir -p release-artifacts
+          cp app/build/outputs/apk/debug/*.apk release-artifacts/ || true
+          cp app/build/outputs/apk/release/*.apk release-artifacts/ || true
+          cp app/build/outputs/bundle/release/*.aab release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/OverBoltWrist-Amazfit-Balance2.zab release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/OverBoltWrist-Balance2-zpk.zip release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/balance2-local-phone-qr.png release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/balance2-zeus-preview-qr.png release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/balance2-github-release-qr.png release-artifacts/ || true
+          cp docs/OverBolt_OS_Showcase.pdf release-artifacts/ || true
+          ls -la release-artifacts/
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: overbolt-os-release-artifacts-${{ github.run_number }}
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-artifacts/* --clobber
+          else
+            gh release create "$TAG_NAME" release-artifacts/* \
+              --title "OverBolt OS $TAG_NAME" \
+              --generate-notes
+          fi

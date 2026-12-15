@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Scoped cache directory strictly for verified GitHub Release APK downloads -->
+    <cache-path
+        name="apk_updates"
+        path="updates/" />
+    <!-- Scoped private files directory for 1-tap shareable OverBolt_Debug_Log.txt -->
+    <files-path
+        name="diagnostic_logs"
+        path="diagnostics/" />
+</paths>

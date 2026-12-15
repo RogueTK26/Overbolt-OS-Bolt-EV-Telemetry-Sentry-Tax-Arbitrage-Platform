@@ -1,0 +1,9 @@
+CC0 1.0 Universal (Public Domain Dedication) — OverBolt OS Visual Artwork & Banners
+
+All artwork assets in `docs/assets/` and their matching drawable copies in `app/src/main/res/drawable/`
+(including `overbolt_github_banner.jpg`, `overbolt_app_icon.jpg`, `hero_adaptive_sentry.jpg`,
+`hero_passenger_care.jpg`, `hero_traffic_stop.jpg`, and `hero_hardware_profiles.jpg`) are dedicated
+to the public domain under the same Creative Commons CC0 1.0 Universal license as `docs/LICENSE-DOCS-CC0.txt`.
+
+You may copy, modify, distribute, and perform the work, even for commercial purposes, all without
+asking permission. Full license text: https://creativecommons.org/publicdomain/zero/1.0/legalcode

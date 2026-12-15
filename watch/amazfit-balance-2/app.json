@@ -1,0 +1,75 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 2021026,
+    "appName": "OverBolt Wrist",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "1.0.0"
+    },
+    "vender": "OverBolt OS Open Source",
+    "description": "2021 Chevrolet Bolt EV telemetry glance, DCFC 55%/68% cliff haptics, 96-cell battery monitor, 1-tap IRS trip classifier & ESP32 remote climate for Amazfit Balance 2",
+    "icon": "icon.png"
+  },
+  "permissions": [
+    "data:os.device.info",
+    "device:os.local_storage",
+    "device:os.alarm",
+    "device:os.notification",
+    "device:os.bg_service"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "4.2.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "balance2": {
+      "designWidth": 480,
+      "module": {
+        "page": {
+          "pages": [
+            "page/index",
+            "page/actions",
+            "page/battery"
+          ]
+        },
+        "app-side": {
+          "path": "app-side/index"
+        },
+        "setting": {
+          "path": "setting/index"
+        }
+      },
+      "platforms": [
+        {
+          "name": "amazfit-balance-2",
+          "deviceSource": 9568512,
+          "st": "r",
+          "sr": "w480"
+        },
+        {
+          "name": "amazfit-balance-2-alt1",
+          "deviceSource": 9568513,
+          "st": "r",
+          "sr": "w480"
+        },
+        {
+          "name": "amazfit-balance-2-alt2",
+          "deviceSource": 9568515,
+          "st": "r",
+          "sr": "w480"
+        }
+      ]
+    }
+  },
+  "i18n": {
+    "en-US": {
+      "appName": "OverBolt Wrist"
+    }
+  },
+  "defaultLanguage": "en-US"
+}

@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">OverBolt OS</string>
+    <string name="app_subtitle">Bolt EV Telemetry, Sentry &amp; Tax Arbitrage</string>
+    <string name="nav_cockpit">Cockpit</string>
+    <string name="nav_trips">Trips</string>
+    <string name="nav_charging">Charge</string>
+    <string name="nav_battery">Battery</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_vault">Vault</string>
+    <string name="obd_scan_vgate">Scan Vgate iCar Pro 2S</string>
+    <string name="obd_disconnect">Disconnect OBD2</string>
+    <string name="safety_sim_warning">PARK/BENCH SAFETY SIMULATION ACTIVE — Not reading live vehicle CAN bus</string>
+</resources>

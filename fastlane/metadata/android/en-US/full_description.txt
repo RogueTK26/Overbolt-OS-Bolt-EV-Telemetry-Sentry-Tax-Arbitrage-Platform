@@ -1,0 +1,15 @@
+OverBolt OS is an open-source (Apache 2.0), local-first Android cockpit built for the 2021 Chevrolet Bolt EV and companion hardware.
+
+Key Features:
+- Direct BLE OBD2 telemetry polling (Vgate iCar Pro 2S) with live kW, regen score, pack voltage, and thermal metrics.
+- Prius-style end-of-trip efficiency summary with voice readout and blended FIFO battery cost pool tracking paid home TOU energy vs. free workplace charging.
+- IRS Schedule C mileage logbook, streaming Timeline.json and CSV import, offline receipt scanning, and 4-tab .xlsx spreadsheet export via Android Storage Access Framework.
+- 96-cell BECM battery health monitoring, resting 12V alerts, Virtual TPMS wheel rotation mapping, and diagnostic report export.
+- DCFC 55% and 68% step-down audio alerts and Open-Meteo windshield frost thaw predictions.
+- IIWEY N5 4-channel local Wi-Fi dashcam clip browser and LILYGO ESP32-S3 remote climate / sentry bridge support.
+- Car Display Theater with live dropped-frame telemetry, Web Audio A/V lip-sync offset, toggleable >5 mph OBD2 audio-only driving interlock, and Force Video Right / Google Maps Left passenger split-screen mode.
+
+Privacy & Safety:
+- 100% local-first storage with zero ads, zero tracking, and zero developer cloud servers.
+- Uses Android Photo Picker and Storage Access Framework with zero broad storage permissions.
+- Provided as-is under Apache 2.0. Always obey local distracted-driving laws.

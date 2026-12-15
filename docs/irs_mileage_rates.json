@@ -1,0 +1,46 @@
+{
+  "description": "Official IRS Standard Mileage Rates feed for OverBolt OS (can be synced via Vault -> IRS Mileage Rules or updated manually anytime).",
+  "source": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+  "rates": [
+    {
+      "taxYear": 2026,
+      "effectiveStartDate": "2026-01-01",
+      "effectiveEndDate": "2026-12-31",
+      "businessRatePerMile": 0.725,
+      "medicalMovingRatePerMile": 0.21,
+      "charityRatePerMile": 0.14
+    },
+    {
+      "taxYear": 2025,
+      "effectiveStartDate": "2025-01-01",
+      "effectiveEndDate": "2025-12-31",
+      "businessRatePerMile": 0.70,
+      "medicalMovingRatePerMile": 0.21,
+      "charityRatePerMile": 0.14
+    },
+    {
+      "taxYear": 2024,
+      "effectiveStartDate": "2024-01-01",
+      "effectiveEndDate": "2024-12-31",
+      "businessRatePerMile": 0.67,
+      "medicalMovingRatePerMile": 0.21,
+      "charityRatePerMile": 0.14
+    },
+    {
+      "taxYear": 2023,
+      "effectiveStartDate": "2023-01-01",
+      "effectiveEndDate": "2023-12-31",
+      "businessRatePerMile": 0.655,
+      "medicalMovingRatePerMile": 0.22,
+      "charityRatePerMile": 0.14
+    },
+    {
+      "taxYear": 2022,
+      "effectiveStartDate": "2022-07-01",
+      "effectiveEndDate": "2022-12-31",
+      "businessRatePerMile": 0.625,
+      "medicalMovingRatePerMile": 0.22,
+      "charityRatePerMile": 0.14
+    }
+  ]
+}
