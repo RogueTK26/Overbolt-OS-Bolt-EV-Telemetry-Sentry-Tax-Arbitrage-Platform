@@ -25,7 +25,7 @@ import androidx.room.TypeConverter
 // =========================================================================================
 // ENUMS FOR STRICT TYPE SAFETY
 // =========================================================================================
-enum class TripClassification { BUSINESS, COMMUTE, PERSONAL }
+enum class TripClassification { BUSINESS, COMMUTE, PERSONAL, MEDICAL, CHARITY }
 enum class TripSourceType { LIVE_BOLT_OBD, LIVE_GPS_ONLY, IMPORTED_TIMELINE, IMPORTED_ABRP, MANUAL }
 enum class VerificationStatus { UNVERIFIED, OBD_ODOMETER_LOCKED, ROADS_API_SNAPPED, TIMELINE_OCR_MATCHED, MANUALLY_VERIFIED }
 enum class OdometerLogType { JAN_1_START, DEC_31_END, PERIODIC_CHECK, BASELINE_23K_SNAPSHOT }
@@ -37,35 +37,44 @@ enum class SentrySeverity { INFO, MOTION, THEFT_EMERGENCY }
 
 /**
  * Room cannot store Kotlin Enums directly in SQLite columns without a TypeConverter.
- * These tiny functions convert each Enum to its text name when saving, and back again when reading.
+ * These defensive converters map unknown future/legacy strings cleanly without crashing.
  */
 class OverBoltTypeConverters {
     @TypeConverter fun fromTripClassification(v: TripClassification): String = v.name
-    @TypeConverter fun toTripClassification(v: String): TripClassification = TripClassification.valueOf(v)
+    @TypeConverter fun toTripClassification(v: String): TripClassification =
+        runCatching { TripClassification.valueOf(v) }.getOrDefault(TripClassification.PERSONAL)
 
     @TypeConverter fun fromTripSourceType(v: TripSourceType): String = v.name
-    @TypeConverter fun toTripSourceType(v: String): TripSourceType = TripSourceType.valueOf(v)
+    @TypeConverter fun toTripSourceType(v: String): TripSourceType =
+        runCatching { TripSourceType.valueOf(v) }.getOrDefault(TripSourceType.MANUAL)
 
     @TypeConverter fun fromVerificationStatus(v: VerificationStatus): String = v.name
-    @TypeConverter fun toVerificationStatus(v: String): VerificationStatus = VerificationStatus.valueOf(v)
+    @TypeConverter fun toVerificationStatus(v: String): VerificationStatus =
+        runCatching { VerificationStatus.valueOf(v) }.getOrDefault(VerificationStatus.UNVERIFIED)
 
     @TypeConverter fun fromOdometerLogType(v: OdometerLogType): String = v.name
-    @TypeConverter fun toOdometerLogType(v: String): OdometerLogType = OdometerLogType.valueOf(v)
+    @TypeConverter fun toOdometerLogType(v: String): OdometerLogType =
+        runCatching { OdometerLogType.valueOf(v) }.getOrDefault(OdometerLogType.PERIODIC_CHECK)
 
     @TypeConverter fun fromChargerType(v: ChargerType): String = v.name
-    @TypeConverter fun toChargerType(v: String): ChargerType = ChargerType.valueOf(v)
+    @TypeConverter fun toChargerType(v: String): ChargerType =
+        runCatching { ChargerType.valueOf(v) }.getOrDefault(ChargerType.PUBLIC_L2)
 
     @TypeConverter fun fromTouPeriodType(v: TouPeriodType): String = v.name
-    @TypeConverter fun toTouPeriodType(v: String): TouPeriodType = TouPeriodType.valueOf(v)
+    @TypeConverter fun toTouPeriodType(v: String): TouPeriodType =
+        runCatching { TouPeriodType.valueOf(v) }.getOrDefault(TouPeriodType.OFF_PEAK)
 
     @TypeConverter fun fromSentryTriggerType(v: SentryTriggerType): String = v.name
-    @TypeConverter fun toSentryTriggerType(v: String): SentryTriggerType = SentryTriggerType.valueOf(v)
+    @TypeConverter fun toSentryTriggerType(v: String): SentryTriggerType =
+        runCatching { SentryTriggerType.valueOf(v) }.getOrDefault(SentryTriggerType.MANUAL_CAPTURE)
 
     @TypeConverter fun fromSentryDeliveryStatus(v: SentryDeliveryStatus): String = v.name
-    @TypeConverter fun toSentryDeliveryStatus(v: String): SentryDeliveryStatus = SentryDeliveryStatus.valueOf(v)
+    @TypeConverter fun toSentryDeliveryStatus(v: String): SentryDeliveryStatus =
+        runCatching { SentryDeliveryStatus.valueOf(v) }.getOrDefault(SentryDeliveryStatus.QUEUED_WIFI)
 
     @TypeConverter fun fromSentrySeverity(v: SentrySeverity): String = v.name
-    @TypeConverter fun toSentrySeverity(v: String): SentrySeverity = SentrySeverity.valueOf(v)
+    @TypeConverter fun toSentrySeverity(v: String): SentrySeverity =
+        runCatching { SentrySeverity.valueOf(v) }.getOrDefault(SentrySeverity.INFO)
 }
 
 // =========================================================================================
@@ -117,11 +126,14 @@ data class TripEntity(
     val rawDistanceMiles: Double,         // Haversine GPS or OBD delta
     val verifiedDistanceMiles: Double?,   // OBD Odometer Locked or Roads/OSRM Snapped
 
-    // --- IRS Pub 463 Pillar 4: Classification & Mandatory Business Purpose ---
+    // --- IRS Pub 463 Pillar 4: Classification, Mandatory Purpose & MileAudit Pro Extensions ---
     val classification: TripClassification,
     val businessPurposeNote: String,      // Mandatory for BUSINESS classification
     val isFirstLegOfDay: Boolean = false, // Home Office Commuting Rule enforcement
     val isLastLegOfDay: Boolean = false,
+    val gracePeriodMinutes: Int = 5,      // Bluetooth / AA disconnect debounce window
+    val ocrMatchBufferMinutes: Int = 45,  // Timestamp reconciliation window for OCR receipts
+    val homeOfficeQualified: Boolean = false, // IRS Pub 463 Home Office commute legality toggle
     val sourceType: TripSourceType = TripSourceType.LIVE_BOLT_OBD,
     val verificationStatus: VerificationStatus = VerificationStatus.OBD_ODOMETER_LOCKED,
 

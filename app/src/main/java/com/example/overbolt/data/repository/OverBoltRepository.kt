@@ -4,6 +4,12 @@ import com.example.overbolt.data.local.*
 import com.example.overbolt.data.prefs.OverBoltPreferences
 import com.example.overbolt.data.prefs.OverBoltSettings
 import kotlinx.coroutines.flow.Flow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * =========================================================================================
@@ -101,21 +107,56 @@ class OverBoltRepository(
         return dao.getTaxRuleForYear(year)?.businessRatePerMile ?: 0.725
     }
 
+    suspend fun getTaxRuleForDate(epochMs: Long, taxYearFallback: Int): TaxRuleEntity? {
+        val isoDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochMs))
+        return dao.getTaxRuleForDate(isoDate) ?: dao.getTaxRuleForYear(taxYearFallback)
+    }
+
+    suspend fun getApplicableIrsRate(
+        classification: TripClassification,
+        tripStartEpochMs: Long,
+        taxYearFallback: Int
+    ): Double {
+        val rule = getTaxRuleForDate(tripStartEpochMs, taxYearFallback)
+        return when (classification) {
+            TripClassification.BUSINESS -> rule?.businessRatePerMile ?: 0.725
+            TripClassification.MEDICAL -> rule?.medicalMovingRatePerMile ?: 0.205
+            TripClassification.CHARITY -> rule?.charityRatePerMile ?: 0.14
+            TripClassification.COMMUTE, TripClassification.PERSONAL -> 0.0
+        }
+    }
+
     /**
-     * Replaces the IRS mileage rule for [rule.taxYear] and optionally recalculates all stored
-     * BUSINESS trips in that tax year so deductions and net EV arbitrage immediately stay current.
+     * Replaces the IRS mileage rule for [rule.taxYear] (or specific split-year effective window)
+     * and optionally recalculates all stored BUSINESS, MEDICAL, and CHARITY trips in that range.
      */
     suspend fun upsertTaxRuleForYear(rule: TaxRuleEntity, recalculateExistingTrips: Boolean = true): Int {
-        dao.deleteTaxRulesForYear(rule.taxYear)
+        val isFullYear = rule.effectiveStartDate == "${rule.taxYear}-01-01" &&
+            rule.effectiveEndDate == "${rule.taxYear}-12-31"
+        if (isFullYear) {
+            dao.deleteTaxRulesForYear(rule.taxYear)
+        } else {
+            dao.deleteTaxRuleWindow(rule.taxYear, rule.effectiveStartDate, rule.effectiveEndDate)
+        }
         dao.insertTaxRules(listOf(rule.copy(id = 0)))
         if (!recalculateExistingTrips) return 0
 
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val yearTrips = dao.getTripsByTaxYearOnce(rule.taxYear)
         var updatedCount = 0
         for (trip in yearTrips) {
-            if (trip.classification == TripClassification.BUSINESS) {
+            val tripDate = isoFmt.format(Date(trip.startTimeEpochMs))
+            if (tripDate < rule.effectiveStartDate || tripDate > rule.effectiveEndDate) continue
+
+            val applicableRate = when (trip.classification) {
+                TripClassification.BUSINESS -> rule.businessRatePerMile
+                TripClassification.MEDICAL -> rule.medicalMovingRatePerMile
+                TripClassification.CHARITY -> rule.charityRatePerMile
+                TripClassification.COMMUTE, TripClassification.PERSONAL -> null
+            }
+            if (applicableRate != null) {
                 val miles = trip.verifiedDistanceMiles ?: trip.rawDistanceMiles
-                val newIrs = miles * rule.businessRatePerMile
+                val newIrs = miles * applicableRate
                 val newArb = newIrs - trip.paidElectricityCostUsd
                 dao.updateTrip(
                     trip.copy(

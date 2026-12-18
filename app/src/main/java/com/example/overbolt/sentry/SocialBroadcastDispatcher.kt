@@ -48,10 +48,10 @@ import java.util.concurrent.TimeUnit
  *        posting unattended text/links. Rather than faking success, we transparently mark
  *        them `MANUAL_SHARE_ONLY` and provide a 1-tap Clipboard + Android Share Sheet button.
  *
- * Practice / Test Drill Safety:
- *  When `isTestMode = true`, copy is clearly tagged `[OverBolt OS Test]` (no emergency wording!),
- *  and unless you explicitly flip on "Post Live During Test", it performs a safe Dry-Run check
- *  so you never spam your followers while verifying your setup.
+ * Practice / Test Drill Firewall:
+ *  When `isTestMode = true`, copy is clearly tagged `[OverBolt OS Test]` (no emergency wording!)
+ *  and `dryRunOnly` is strictly enforced so `SocialBroadcastDispatcher` NEVER dispatches live
+ *  public social posts during a practice drill.
  */
 enum class SocialDeliveryStatus {
     POSTED_LIVE,
@@ -106,7 +106,8 @@ class SocialBroadcastDispatcher {
     ): List<SocialPostResult> = withContext(Dispatchers.IO) {
         val message = buildBroadcastCopy(publicViewerUrl, lat, lon, isTestMode)
         val cleanUrl = publicViewerUrl.trim()
-        val dryRunOnly = isTestMode && !settings.trafficStopTestSendLiveSocial
+        // Strict Practice Test Drill firewall: NEVER dispatch live public social HTTP posts in test mode.
+        val dryRunOnly = isTestMode
 
         val jobs = coroutineScope {
             val tasks = mutableListOf<kotlinx.coroutines.Deferred<SocialPostResult>>()

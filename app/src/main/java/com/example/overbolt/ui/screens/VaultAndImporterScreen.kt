@@ -94,6 +94,11 @@ fun VaultAndImporterScreen(
     ) { uri ->
         uri?.let { viewModel.exportJsonBackupToUri(it) }
     }
+    val sqliteDbBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        uri?.let { viewModel.exportSqliteDbBackupToUri(it) }
+    }
     val handbookPdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
@@ -124,6 +129,10 @@ fun VaultAndImporterScreen(
     var recalculateTripsOnRuleSave by remember { mutableStateOf(true) }
     var watchBridgePortDraft by remember(settings.watchBridgePort) { mutableStateOf(settings.watchBridgePort.toString()) }
     var watchBridgeTokenDraft by remember(settings.watchBridgeToken) { mutableStateOf(settings.watchBridgeToken) }
+    var gracePeriodDraft by remember(settings.gracePeriodMinutes) { mutableStateOf(settings.gracePeriodMinutes.toString()) }
+    var ocrMatchBufferDraft by remember(settings.ocrMatchBufferMinutes) { mutableStateOf(settings.ocrMatchBufferMinutes.toString()) }
+    var homeOfficeQualifiedDraft by remember(settings.homeOfficeQualified) { mutableStateOf(settings.homeOfficeQualified) }
+    var googleRoadsKeyDraft by remember(settings.googleRoadsApiKey) { mutableStateOf(settings.googleRoadsApiKey) }
     var showOpenSourceLicensesDialog by remember { mutableStateOf(false) }
 
     // Hardware & Vehicle Profile drafts (Default = 2021 Bolt EV Reference Rig)
@@ -563,6 +572,26 @@ fun VaultAndImporterScreen(
                     Text("Export Vault Backup via Save Picker (.json)")
                 }
 
+                OutlinedButton(
+                    onClick = { sqliteDbBackupLauncher.launch("overbolt_os_vault_$dateTag.db") },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("export_sqlite_db_backup_btn")
+                ) {
+                    Icon(Icons.Default.Storage, contentDescription = "Export SQLite DB Backup", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export WAL-Checkpointed SQLite (.db)")
+                }
+
+                OutlinedButton(
+                    onClick = { sqliteDbBackupLauncher.launch("overbolt_os_vault_$dateTag.db") },
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth().testTag("export_sqlite_db_backup_btn")
+                ) {
+                    Icon(Icons.Default.Storage, contentDescription = "Export SQLite DB Backup", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export WAL-Checkpointed SQLite (.db)")
+                }
+
                 if (isNetworkProvider) {
                     HorizontalDivider(color = HairlineSlateBorder)
                     Text(
@@ -761,7 +790,7 @@ fun VaultAndImporterScreen(
                         viewModel.saveManualIrsMileageRule(
                             taxYear = irsYearDraft.trim().toIntOrNull() ?: 0,
                             businessRate = irsBizRateDraft.trim().toDoubleOrNull() ?: 0.0,
-                            medicalRate = irsMedRateDraft.trim().toDoubleOrNull() ?: 0.21,
+                            medicalRate = irsMedRateDraft.trim().toDoubleOrNull() ?: 0.205,
                             charityRate = irsCharRateDraft.trim().toDoubleOrNull() ?: 0.14,
                             recalculateExistingTrips = recalculateTripsOnRuleSave
                         )
@@ -1047,6 +1076,51 @@ fun VaultAndImporterScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                HorizontalDivider(color = HairlineSlateBorder)
+                Text("MileAudit Pro Debouncing, Pub 463 & Route Verification", style = MaterialTheme.typography.labelLarge, color = BoltElectricCyan)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = gracePeriodDraft,
+                        onValueChange = { gracePeriodDraft = it },
+                        label = { Text("BT Grace (min)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("grace_period_min_input")
+                    )
+                    OutlinedTextField(
+                        value = ocrMatchBufferDraft,
+                        onValueChange = { ocrMatchBufferDraft = it },
+                        label = { Text("OCR Match (min)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("ocr_match_buffer_input")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "IRS Pub 463 Home Office Qualified",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CockpitTextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = homeOfficeQualifiedDraft,
+                        onCheckedChange = { homeOfficeQualifiedDraft = it },
+                        modifier = Modifier.testTag("home_office_qualified_switch")
+                    )
+                }
+                OutlinedTextField(
+                    value = googleRoadsKeyDraft,
+                    onValueChange = { googleRoadsKeyDraft = it },
+                    label = { Text("Optional Google Maps Roads API Key (Opt-In)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("google_roads_api_key_input")
+                )
 
                 Button(
                     onClick = {
@@ -1058,10 +1132,14 @@ fun VaultAndImporterScreen(
                                 iiweyDashCamBaseUrl = iiweyUrlDraft.trim().ifBlank { "http://192.168.1.254" },
                                 diagnosticAlertEmail = emailDraft.trim(),
                                 manualGasFallbackPrice = gasPriceDraft.toDoubleOrNull() ?: s.manualGasFallbackPrice,
-                                manualGasStationName = gasStationDraft.trim().ifBlank { s.manualGasStationName }
+                                manualGasStationName = gasStationDraft.trim().ifBlank { s.manualGasStationName },
+                                gracePeriodMinutes = gracePeriodDraft.trim().toIntOrNull()?.coerceIn(0, 60) ?: s.gracePeriodMinutes,
+                                ocrMatchBufferMinutes = ocrMatchBufferDraft.trim().toIntOrNull()?.coerceIn(5, 240) ?: s.ocrMatchBufferMinutes,
+                                homeOfficeQualified = homeOfficeQualifiedDraft,
+                                googleRoadsApiKey = googleRoadsKeyDraft.trim()
                             )
                         }
-                        viewModel.postStatus("Saved hardware endpoints, ESP32 auth token & gas comparison settings.")
+                        viewModel.postStatus("Saved hardware endpoints, ESP32 auth token & MileAudit Pro settings.")
                     },
                     modifier = Modifier.fillMaxWidth().testTag("save_vault_settings_btn")
                 ) {

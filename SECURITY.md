@@ -16,9 +16,9 @@ We aim to acknowledge reports within 5 business days and coordinate a fix before
 
 ## Security & Secret Hygiene Rules
 
-1. **No Secrets in Git History:**
-   - Never commit `.env`, `firmware/secrets.h`, `*.jks`, `*.keystore`, ABRP API tokens, Wi-Fi passwords, or personal email addresses.
-   - Release signing keystores must live exclusively in encrypted **GitHub Actions Secrets** (`RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`).
+1. **No Secrets or Keystores in Git History:**
+   - Never commit `.env`, `firmware/secrets.h`, `*.jks`, `*.keystore`, `*.b64`, `overbolt_master_seed*.json`, `*.overbolt.json`, ABRP API tokens, Wi-Fi passwords, or personal email addresses.
+   - Signing keystores must live exclusively in encrypted **GitHub Actions Secrets** (`OVERBOLT_KEYSTORE_B64`, `OVERBOLT_KEYSTORE_PASSWORD`, `OVERBOLT_KEY_ALIAS`, `OVERBOLT_KEY_PASSWORD`).
 2. **ESP32-S3 Bridge Authentication:**
    - All state-changing ESP32-S3 endpoints (`/api/remote-start`, `/api/iiwey-wake`, `/api/sentry-snapshot`) require a matching `X-OverBolt-Token` HTTP header configured in `firmware/secrets.h` and entered in OverBolt OS's Vault settings.
    - Always set a strong, random token (at least 24 characters) before connecting your ESP32-S3 to any Wi-Fi network, and never expose the ESP32's HTTP port directly to the public internet without a VPN or TLS reverse proxy.

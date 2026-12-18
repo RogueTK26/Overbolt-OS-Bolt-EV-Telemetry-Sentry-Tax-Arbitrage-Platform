@@ -13,8 +13,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.asin
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * =========================================================================================
@@ -44,11 +49,16 @@ class WeatherFrostAndExternalApisClient {
         val relativeHumidityPct: Int,
         val windSpeedMph: Double,
         val cloudCoverPct: Int,
-        val frostThreatLevel: String,          // NONE, LOW, MODERATE, HEAVY_FROST, FREEZING_ICE
+        val frostThreatLevel: String,          // NONE, LIGHT_DEW, RADIATIVE_FROST, HEAVY_ICE_GLAZE
         val estimatedDefrostMinutes: Int,      // Based on 2021 Bolt 7.5 kW resistance heater curve
         val recommendedRemoteStartTime: String,// e.g., "7:16 AM (14 min before 7:30 AM departure)"
         val plugInColdWeatherAdvice: String,
         val fetchedAtSummary: String
+    )
+
+    data class RouteDistanceVerification(
+        val verifiedMiles: Double,
+        val providerUsed: String // "GOOGLE_ROADS_API" | "OSRM" | "GPS_HAVERSINE"
     )
 
     data class Esp32ActionResult(
@@ -108,23 +118,21 @@ class WeatherFrostAndExternalApisClient {
             val dewSpreadF = estimatedGlassTempF - dewPointF
 
             val threatLevel = when {
-                estimatedGlassTempF <= 24.0 && humidity >= 75 -> "FREEZING_ICE"
-                estimatedGlassTempF <= 32.0 && dewSpreadF <= 4.0 -> "HEAVY_FROST"
-                estimatedGlassTempF <= 34.0 && humidity >= 65 -> "MODERATE"
-                estimatedGlassTempF <= 37.0 && cloudCover < 35 -> "LOW"
+                estimatedGlassTempF <= 24.0 && humidity >= 75 -> "HEAVY_ICE_GLAZE"
+                estimatedGlassTempF <= 32.0 && dewSpreadF <= 4.0 -> "RADIATIVE_FROST"
+                estimatedGlassTempF <= 37.0 && (humidity >= 65 || cloudCover < 35) -> "LIGHT_DEW"
                 else -> "NONE"
             }
 
-            // Bolt 7.5 kW cabin heater curve: ~0.45 min per °F below 45°F glass target + frost latent heat
+            // Bolt 7.5 kW cabin heater curve: ~0.38 min per °F below 45°F glass target + frost latent heat
             val baseWarmupMins = max(0.0, (45.0 - estimatedGlassTempF) * 0.38)
             val frostLatentPenalty = when (threatLevel) {
-                "FREEZING_ICE" -> 8.0
-                "HEAVY_FROST" -> 5.0
-                "MODERATE" -> 3.0
-                "LOW" -> 1.5
+                "HEAVY_ICE_GLAZE" -> 8.0
+                "RADIATIVE_FROST" -> 5.0
+                "LIGHT_DEW" -> 2.0
                 else -> 0.0
             }
-            val defrostMins = if (threatLevel == "NONE" && tempF >= 50.0) 0 else (baseWarmupMins + frostLatentPenalty).roundToInt().coerceIn(2, 20)
+            val defrostMins = if (threatLevel == "NONE" && tempF >= 50.0) 0 else (baseWarmupMins + frostLatentPenalty).roundToInt().coerceIn(5, 20)
 
             // Calculate exact clock time to fire Remote Start before planned departure
             val totalDepartureMins = plannedDepartureHour * 60 + plannedDepartureMinute
@@ -300,7 +308,7 @@ class WeatherFrostAndExternalApisClient {
             val year = obj.optInt("taxYear", -1)
             val biz = obj.optDouble("businessRatePerMile", -1.0)
             if (year !in 2015..2045 || biz !in 0.10..5.00) continue
-            val med = obj.optDouble("medicalMovingRatePerMile", 0.21).coerceIn(0.05, 5.00)
+            val med = obj.optDouble("medicalMovingRatePerMile", if (year >= 2026) 0.205 else 0.21).coerceIn(0.05, 5.00)
             val char = obj.optDouble("charityRatePerMile", 0.14).coerceIn(0.05, 5.00)
             val start = obj.optString("effectiveStartDate", "$year-01-01").ifBlank { "$year-01-01" }
             val end = obj.optString("effectiveEndDate", "$year-12-31").ifBlank { "$year-12-31" }
@@ -315,7 +323,7 @@ class WeatherFrostAndExternalApisClient {
                 )
             )
         }
-        return out.sortedByDescending { it.taxYear }
+        return out.sortedWith(compareByDescending<DownloadedIrsTaxRule> { it.taxYear }.thenByDescending { it.effectiveStartDate })
     }
 
     private fun parseIrsGovStandardMileageHtml(html: String): List<DownloadedIrsTaxRule> {
@@ -326,7 +334,7 @@ class WeatherFrostAndExternalApisClient {
         val centsRegex = Regex("(\\d{1,3}(?:\\.\\d{1,2})?)\\s*(?:cents|¢)", RegexOption.IGNORE_CASE)
         val dollarRegex = Regex("\\$\\s*(0\\.\\d{2,3}|1\\.\\d{2,3})")
 
-        val byYear = linkedMapOf<Int, DownloadedIrsTaxRule>()
+        val byWindow = linkedMapOf<String, DownloadedIrsTaxRule>()
         for (rowMatch in rowRegex.findAll(html)) {
             val cells = cellRegex.findAll(rowMatch.groupValues[1]).map { m ->
                 tagStrip.replace(m.groupValues[1], " ")
@@ -351,21 +359,132 @@ class WeatherFrostAndExternalApisClient {
                 return null
             }
 
+            val labelLower = cells[0].lowercase(Locale.US)
+            val (startDate, endDate) = when {
+                labelLower.contains("jul") && (labelLower.contains("dec") || labelLower.contains("7/1")) ->
+                    "$year-07-01" to "$year-12-31"
+                labelLower.contains("jan") && (labelLower.contains("jun") || labelLower.contains("6/30")) ->
+                    "$year-01-01" to "$year-06-30"
+                else -> "$year-01-01" to "$year-12-31"
+            }
+
             val biz = parseRate(cells[1]) ?: continue
             val charRate = cells.getOrNull(2)?.let { parseRate(it) } ?: 0.14
-            val medRate = cells.getOrNull(3)?.let { parseRate(it) } ?: 0.21
-            // Keep first (most recent) entry encountered per tax year (IRS lists newest dates first)
-            if (!byYear.containsKey(year)) {
-                byYear[year] = DownloadedIrsTaxRule(
+            val medRate = cells.getOrNull(3)?.let { parseRate(it) } ?: if (year >= 2026) 0.205 else 0.21
+            val key = "$year|$startDate"
+            if (!byWindow.containsKey(key)) {
+                byWindow[key] = DownloadedIrsTaxRule(
                     taxYear = year,
-                    effectiveStartDate = "$year-01-01",
-                    effectiveEndDate = "$year-12-31",
+                    effectiveStartDate = startDate,
+                    effectiveEndDate = endDate,
                     businessRatePerMile = biz,
                     medicalMovingRatePerMile = medRate,
                     charityRatePerMile = charRate
                 )
             }
         }
-        return byYear.values.sortedByDescending { it.taxYear }
+        return byWindow.values.sortedWith(
+            compareByDescending<DownloadedIrsTaxRule> { it.taxYear }.thenByDescending { it.effectiveStartDate }
+        )
+    }
+
+    /**
+     * Section 3.1 Absorbed MileTrack Offline / MileAudit Pro:
+     * Opt-in tiered trip distance verification pipeline:
+     *  1. Optional user-entered Google Maps Roads API key (never hardcoded; geometry immediately discarded)
+     *  2. Free OSRM route distance fallback (`overview=false`, zero geometry stored)
+     *  3. Raw offline GPS Haversine fallback
+     */
+    suspend fun verifyTripRouteDistanceMiles(
+        points: List<Pair<Double, Double>>,
+        googleRoadsApiKey: String
+    ): Result<RouteDistanceVerification> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validPts = points.filter { (lat, lon) ->
+                lat in -90.0..90.0 && lon in -180.0..180.0 && (lat != 0.0 || lon != 0.0)
+            }
+            require(validPts.size >= 2) { "Trip needs at least 2 valid GPS coordinates to verify route distance." }
+
+            val cleanKey = googleRoadsApiKey.trim()
+            if (cleanKey.isNotBlank()) {
+                val roadsMiles = runCatching {
+                    val sample = validPts.take(100)
+                    val pathParam = sample.joinToString("|") { (lat, lon) -> "$lat,$lon" }
+                    val url = "https://roads.googleapis.com/v1/snapToRoads" +
+                        "?path=${URLEncoder.encode(pathParam, "UTF-8")}" +
+                        "&interpolate=true&key=${URLEncoder.encode(cleanKey, "UTF-8")}"
+                    val req = Request.Builder().url(url).get().build()
+                    val body = httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("Google Roads HTTP ${resp.code}")
+                        resp.body?.string() ?: error("Empty Roads API response")
+                    }
+                    val snappedArr = JSONObject(body).optJSONArray("snappedPoints") ?: JSONArray()
+                    val ephemeralPts = mutableListOf<Pair<Double, Double>>()
+                    for (i in 0 until snappedArr.length()) {
+                        val loc = snappedArr.optJSONObject(i)?.optJSONObject("location") ?: continue
+                        ephemeralPts.add(loc.optDouble("latitude") to loc.optDouble("longitude"))
+                    }
+                    val d = calculateHaversineMiles(ephemeralPts)
+                    ephemeralPts.clear() // Discard Google road geometry immediately in memory per ToS
+                    require(d > 0.01) { "Roads API returned zero distance" }
+                    d
+                }.getOrNull()
+                if (roadsMiles != null) {
+                    return@runCatching RouteDistanceVerification(
+                        verifiedMiles = roadsMiles,
+                        providerUsed = "GOOGLE_ROADS_API"
+                    )
+                }
+            }
+
+            val osrmMiles = runCatching {
+                val start = validPts.first()
+                val end = validPts.last()
+                val url = "https://router.project-osrm.org/route/v1/driving/" +
+                    "${start.second},${start.first};${end.second},${end.first}?overview=false"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "OverBolt-OS-Android/2.1 (OpenSource)")
+                    .get()
+                    .build()
+                val body = httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("OSRM HTTP ${resp.code}")
+                    resp.body?.string() ?: error("Empty OSRM response")
+                }
+                val routes = JSONObject(body).optJSONArray("routes") ?: JSONArray()
+                val meters = routes.optJSONObject(0)?.optDouble("distance", 0.0) ?: 0.0
+                val mi = meters * 0.000621371
+                require(mi > 0.01) { "OSRM returned zero distance" }
+                mi
+            }.getOrNull()
+            if (osrmMiles != null) {
+                return@runCatching RouteDistanceVerification(
+                    verifiedMiles = osrmMiles,
+                    providerUsed = "OSRM"
+                )
+            }
+
+            RouteDistanceVerification(
+                verifiedMiles = calculateHaversineMiles(validPts),
+                providerUsed = "GPS_HAVERSINE"
+            )
+        }
+    }
+
+    fun calculateHaversineMiles(points: List<Pair<Double, Double>>): Double {
+        if (points.size < 2) return 0.0
+        var totalMiles = 0.0
+        val earthRadiusMiles = 3958.7613
+        for (i in 0 until points.size - 1) {
+            val (lat1, lon1) = points[i]
+            val (lat2, lon2) = points[i + 1]
+            val dLat = Math.toRadians(lat2 - lat1)
+            val dLon = Math.toRadians(lon2 - lon1)
+            val a = sin(dLat / 2.0).pow(2.0) +
+                cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2.0).pow(2.0)
+            val c = 2.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
+            totalMiles += earthRadiusMiles * c
+        }
+        return (totalMiles * 100.0).roundToInt() / 100.0
     }
 }

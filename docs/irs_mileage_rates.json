@@ -7,7 +7,7 @@
       "effectiveStartDate": "2026-01-01",
       "effectiveEndDate": "2026-12-31",
       "businessRatePerMile": 0.725,
-      "medicalMovingRatePerMile": 0.21,
+      "medicalMovingRatePerMile": 0.205,
       "charityRatePerMile": 0.14
     },
     {
@@ -40,6 +40,14 @@
       "effectiveEndDate": "2022-12-31",
       "businessRatePerMile": 0.625,
       "medicalMovingRatePerMile": 0.22,
+      "charityRatePerMile": 0.14
+    },
+    {
+      "taxYear": 2022,
+      "effectiveStartDate": "2022-01-01",
+      "effectiveEndDate": "2022-06-30",
+      "businessRatePerMile": 0.585,
+      "medicalMovingRatePerMile": 0.18,
       "charityRatePerMile": 0.14
     }
   ]

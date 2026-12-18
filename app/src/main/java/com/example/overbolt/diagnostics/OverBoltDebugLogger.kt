@@ -77,14 +77,36 @@ object OverBoltDebugLogger {
         }
     }
 
+    private val redactionRules: List<Pair<Regex, String>> = listOf(
+        // Telegram bot tokens inside URLs or strings (bot123456:ABC-DEF...)
+        Regex("""bot\d{5,}:[A-Za-z0-9_-]{12,}""", RegexOption.IGNORE_CASE) to "bot[REDACTED]",
+        // Discord / Slack webhook URLs
+        Regex("""https?://(discord(?:app)?\.com/api/webhooks|hooks\.slack\.com/services)/[^\s"']+""", RegexOption.IGNORE_CASE) to "[REDACTED_WEBHOOK_URL]",
+        // Bearer / OverBolt token headers
+        Regex("""(Authorization|X-OverBolt-Token|X-OverBolt-Watch-Token)\s*[:=]\s*[^\s,;]+""", RegexOption.IGNORE_CASE) to "$1=[REDACTED]",
+        Regex("""Bearer\s+[A-Za-z0-9._~+/=-]{8,}""", RegexOption.IGNORE_CASE) to "Bearer [REDACTED]",
+        // Query parameters or key=value pairs for sensitive keys
+        Regex("""\b(token|password|app_password|access_token|secret|api_key|webhookUrl)\s*[:=]\s*[^\s&"']+""", RegexOption.IGNORE_CASE) to "$1=[REDACTED]",
+        // Personal email addresses
+        Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}""") to "[REDACTED_EMAIL]"
+    )
+
+    internal fun sanitizeSensitiveData(raw: String): String {
+        var scrubbed = raw.replace("\r", "\\r").replace("\n", "\\n").trim()
+        for ((pattern, replacement) in redactionRules) {
+            scrubbed = pattern.replace(scrubbed, replacement)
+        }
+        return scrubbed
+    }
+
     /**
      * Appends one structured diagnostic line:
      *   `2026-12-14 11:30:15.120 [OBD_RX] PID 228334 -> raw="628334A4>" | outcome=Displayed SoC 64.3%`
      */
     fun log(category: String, action: String, outcome: String) {
         val ts = synchronized(lock) { timeFormat.format(Date()) }
-        val cleanAction = action.replace("\r", "\\r").replace("\n", "\\n").trim()
-        val cleanOutcome = outcome.replace("\r", "\\r").replace("\n", "\\n").trim()
+        val cleanAction = sanitizeSensitiveData(action)
+        val cleanOutcome = sanitizeSensitiveData(outcome)
         val line = "$ts [${category.uppercase()}] $cleanAction -> $cleanOutcome"
 
         synchronized(lock) {

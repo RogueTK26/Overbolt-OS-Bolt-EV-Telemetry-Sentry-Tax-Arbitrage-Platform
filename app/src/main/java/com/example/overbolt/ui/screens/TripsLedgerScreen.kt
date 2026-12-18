@@ -40,6 +40,7 @@ fun TripsLedgerScreen(
 ) {
     val trips by viewModel.trips.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val isDrivingLocked by viewModel.isDrivingLocked.collectAsStateWithLifecycle()
     var filterClassification by remember { mutableStateOf<TripClassification?>(null) }
     var showLogTripDialog by remember { mutableStateOf(false) }
 
@@ -70,10 +71,29 @@ fun TripsLedgerScreen(
             item {
                 Text("Fuel Efficiency & IRS Tax Ledger (Estimate)", style = MaterialTheme.typography.headlineLarge)
                 Text(
-                    text = "2026 IRS Standard Rate: $0.725/mi • Gas Ref: ${settings.manualGasStationName} ($${String.format(Locale.US, "%.2f", settings.manualGasFallbackPrice)}/gal)",
+                    text = "2026 IRS Rates: $0.725/mi Biz • $0.205/mi Med • $0.14/mi Char | Gas Ref: ${settings.manualGasStationName} ($${String.format(Locale.US, "%.2f", settings.manualGasFallbackPrice)}/gal)",
                     style = MaterialTheme.typography.bodySmall,
                     color = CockpitTextSecondary
                 )
+            }
+
+            if (isDrivingLocked) {
+                item {
+                    CockpitCard(borderColor = ThermalAmber) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = "Driving Lockout", tint = ThermalAmber)
+                            Text(
+                                text = "PARKED-ONLY SAFETY LOCK ACTIVE (> 5 mph): Manual trip editing and deletion are locked while driving.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ThermalAmber
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -172,7 +192,9 @@ fun TripsLedgerScreen(
                 items(filteredTrips, key = { it.id }) { trip ->
                     TripAuditCard(
                         trip = trip,
+                        isDrivingLocked = isDrivingLocked,
                         onReclassify = { newCls -> viewModel.reclassifyTrip(trip, newCls) },
+                        onVerifyRoute = { viewModel.verifyTripRouteDistance(trip) },
                         onDelete = { viewModel.deleteTrip(trip) }
                     )
                 }
@@ -180,15 +202,21 @@ fun TripsLedgerScreen(
         }
 
         FloatingActionButton(
-            onClick = { showLogTripDialog = true },
-            containerColor = BoltElectricCyan,
+            onClick = {
+                if (isDrivingLocked) {
+                    viewModel.postStatus("Parked-Only Safety Lock: stop vehicle (<= 5 mph) to log or edit trips.")
+                } else {
+                    showLogTripDialog = true
+                }
+            },
+            containerColor = if (isDrivingLocked) CockpitTextDim else BoltElectricCyan,
             contentColor = CarbonObsidian,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
                 .testTag("fab_log_trip")
         ) {
-            Icon(Icons.Default.Add, contentDescription = "Log Trip Manually")
+            Icon(if (isDrivingLocked) Icons.Default.Lock else Icons.Default.Add, contentDescription = "Log Trip Manually")
         }
     }
 
@@ -216,7 +244,9 @@ fun TripsLedgerScreen(
 @Composable
 private fun TripAuditCard(
     trip: TripEntity,
+    isDrivingLocked: Boolean,
     onReclassify: (TripClassification) -> Unit,
+    onVerifyRoute: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dateText = remember(trip.startTimeEpochMs) {
@@ -226,6 +256,8 @@ private fun TripAuditCard(
     val badgeColor = when (trip.classification) {
         TripClassification.BUSINESS -> ArbitrageGold
         TripClassification.COMMUTE -> BoltElectricCyan
+        TripClassification.MEDICAL -> RegenEmerald
+        TripClassification.CHARITY -> ThermalAmber
         TripClassification.PERSONAL -> CockpitTextSecondary
     }
 
@@ -307,20 +339,40 @@ private fun TripAuditCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onVerifyRoute,
+                    enabled = !isDrivingLocked,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("verify_route_${trip.id}")
+                ) {
+                    Icon(Icons.Default.AltRoute, contentDescription = "Verify Route Distance", modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Verify Route", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
                 TripClassification.entries.forEach { cls ->
                     if (cls != trip.classification) {
                         TextButton(
                             onClick = { onReclassify(cls) },
+                            enabled = !isDrivingLocked,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.testTag("trip_${trip.id}_to_${cls.name.lowercase()}")
                         ) {
-                            Text("Set ${cls.name.lowercase().replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.labelSmall)
+                            Text("Set ${cls.name.lowercase().replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
             }
-            IconButton(onClick = onDelete, modifier = Modifier.testTag("delete_trip_${trip.id}")) {
+            IconButton(
+                onClick = onDelete,
+                enabled = !isDrivingLocked,
+                modifier = Modifier.testTag("delete_trip_${trip.id}")
+            ) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Trip", tint = CockpitTextDim)
             }
         }

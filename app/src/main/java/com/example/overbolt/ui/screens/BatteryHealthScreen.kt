@@ -60,7 +60,7 @@ fun BatteryHealthScreen(
     }
 
     val sohPercent = ((telemetry.totalUsablePackKwh / 65.0) * 100.0).coerceIn(0.0, 105.0)
-    val under100kWarranty = (telemetry.odometerMiles.takeIf { it > 0 } ?: baseline?.ecuTotalOdometerMiles ?: 48_000.0) < 100_000.0
+    val under100kWarranty = (telemetry.odometerMiles.takeIf { it > 0 } ?: baseline?.ecuTotalOdometerMiles ?: 0.0) < 100_000.0
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),

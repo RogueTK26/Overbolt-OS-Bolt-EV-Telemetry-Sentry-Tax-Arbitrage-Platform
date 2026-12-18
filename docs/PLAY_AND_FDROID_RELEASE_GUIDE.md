@@ -28,9 +28,10 @@ OverBolt OS is structured so you can publish cleanly across **GitHub Releases**,
    base64 -w 0 my-upload-key.jks
    ```
 3. In GitHub → **Settings → Secrets and variables → Actions**, add:
-   - `RELEASE_KEYSTORE_BASE64`: The Base64 string from step 2.
-   - `STORE_PASSWORD`: Your keystore password.
-   - `KEY_PASSWORD`: Your key password.
+   - `OVERBOLT_KEYSTORE_B64`: The Base64 string from step 2.
+   - `OVERBOLT_KEYSTORE_PASSWORD`: Your keystore password.
+   - `OVERBOLT_KEY_ALIAS`: Your key alias (e.g., `upload`).
+   - `OVERBOLT_KEY_PASSWORD`: Your key password.
 4. Push a tag (`v1.0.0`) or manually run **Android Release Build & GitHub Release** to produce a signed `app-release.aab` ready for Google Play Console.
 
 ### B. Google Play Data Safety & Policy Checklist

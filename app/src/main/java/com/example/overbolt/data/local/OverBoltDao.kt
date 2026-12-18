@@ -181,6 +181,9 @@ interface OverBoltDao {
     @Query("SELECT * FROM tax_rules WHERE taxYear = :year ORDER BY effectiveStartDate DESC LIMIT 1")
     suspend fun getTaxRuleForYear(year: Int): TaxRuleEntity?
 
+    @Query("SELECT * FROM tax_rules WHERE effectiveStartDate <= :isoDate AND effectiveEndDate >= :isoDate ORDER BY effectiveStartDate DESC LIMIT 1")
+    suspend fun getTaxRuleForDate(isoDate: String): TaxRuleEntity?
+
     @Query("SELECT * FROM tax_rules")
     suspend fun getAllTaxRulesOnce(): List<TaxRuleEntity>
 
@@ -189,6 +192,9 @@ interface OverBoltDao {
 
     @Query("DELETE FROM tax_rules WHERE taxYear = :year")
     suspend fun deleteTaxRulesForYear(year: Int)
+
+    @Query("DELETE FROM tax_rules WHERE taxYear = :year AND effectiveStartDate = :startDate AND effectiveEndDate = :endDate")
+    suspend fun deleteTaxRuleWindow(year: Int, startDate: String, endDate: String)
 
     @Delete
     suspend fun deleteTaxRule(rule: TaxRuleEntity)

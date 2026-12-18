@@ -23,8 +23,20 @@ jobs:
       - name: Verify open-source secret & PII hygiene (blocks accidental releases)
         run: |
           FAIL=0
-          if [ -f ".env" ] || [ -f "firmware/secrets.h" ] || ls *.jks >/dev/null 2>&1; then
-            echo "::error::Sensitive local file (.env, firmware/secrets.h, or *.jks) is committed in the repository!"
+          if [ -f ".env" ] || [ -f "firmware/secrets.h" ]; then
+            echo "::error::Sensitive local file (.env or firmware/secrets.h) is committed in the repository!"
+            FAIL=1
+          fi
+          KEY_FILES=$(find . -maxdepth 4 -not -path './.git/*' \( \
+            -name '*.keystore' -o \
+            -name '*.keystore.*' -o \
+            -name '*.jks' -o \
+            -name '*.b64' -o \
+            -name '*.base64' \
+          \) 2>/dev/null || true)
+          if [ -n "$KEY_FILES" ]; then
+            echo "::error::Committed signing keystore or base64 key material detected in repository:"
+            echo "$KEY_FILES"
             FAIL=1
           fi
           if [ -d "public/assets/aistudio" ] && [ -n "$(find public/assets/aistudio -type f 2>/dev/null)" ]; then
@@ -35,6 +47,7 @@ jobs:
             -name 'OverBolt_Debug_Log*.txt' -o \
             -name 'OverBolt_ScheduleC_*.xlsx' -o \
             -name 'OverBolt_FullVault_Backup_*.json' -o \
+            -name 'overbolt_master_seed*.json' -o \
             -name '*.overbolt.json' -o \
             -name 'Timeline*.json' -o \
             -name 'ai_studio_code*.txt' -o \
@@ -46,7 +59,7 @@ jobs:
             -name '*.mov' \
           \) 2>/dev/null || true)
           if [ -n "$BAD_FILES" ]; then
-            echo "::error::Personal media, debug log, or user export file committed:"
+            echo "::error::Personal media, debug log, seed, or user export file committed:"
             echo "$BAD_FILES"
             FAIL=1
           fi
@@ -108,17 +121,9 @@ jobs:
             yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
-      - name: Provision debug keystore
-        env:
-          DEBUG_KEYSTORE_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Generate ephemeral debug keystore for unit tests & Debug APK
         run: |
-          if [ -n "$DEBUG_KEYSTORE_SECRET" ]; then
-            echo "$DEBUG_KEYSTORE_SECRET" | base64 --decode > debug.keystore
-          elif [ -f "debug.keystore.base64" ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ -f ".github/overbolt-ci-debug.b64" ]; then
-            base64 --decode .github/overbolt-ci-debug.b64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
+          if [ ! -f "debug.keystore" ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -126,7 +131,7 @@ jobs:
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
-              -validity 10000 \
+              -validity 365 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
@@ -148,18 +153,19 @@ jobs:
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Check for optional release signing secrets
+      - name: Check for encrypted release signing secrets
         id: check_signing
         env:
-          HAS_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
-          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+          HAS_KEYSTORE: ${{ secrets.OVERBOLT_KEYSTORE_B64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.OVERBOLT_KEYSTORE_PASSWORD != '' }}
+          HAS_ALIAS: ${{ secrets.OVERBOLT_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.OVERBOLT_KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Notice: Optional signing secrets (RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD) are not set. Skipping signed release APK/AAB; Debug APK and Watch ZPK will still be published."
+            echo "Notice: Release signing secrets (OVERBOLT_KEYSTORE_B64, OVERBOLT_KEYSTORE_PASSWORD, OVERBOLT_KEY_ALIAS, OVERBOLT_KEY_PASSWORD) are not set. Skipping signed release APK/AAB; Debug APK and Watch ZPK will still be published."
           fi
 
       - name: Decode upload keystore and build signed Release APK & AAB
@@ -167,12 +173,21 @@ jobs:
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          OVERBOLT_KEYSTORE_B64: ${{ secrets.OVERBOLT_KEYSTORE_B64 }}
+          KEYSTORE_PATH: ${{ runner.temp }}/overbolt-release.jks
+          STORE_PASSWORD: ${{ secrets.OVERBOLT_KEYSTORE_PASSWORD }}
+          OVERBOLT_KEY_ALIAS: ${{ secrets.OVERBOLT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OVERBOLT_KEY_PASSWORD }}
         run: |
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "$OVERBOLT_KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          if [ "$OVERBOLT_KEY_ALIAS" != "upload" ]; then
+            keytool -changealias -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$STORE_PASSWORD" \
+              -alias "$OVERBOLT_KEY_ALIAS" \
+              -destalias "upload" \
+              -keypass "$KEY_PASSWORD"
+          fi
           ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
           rm -f "$KEYSTORE_PATH"
 

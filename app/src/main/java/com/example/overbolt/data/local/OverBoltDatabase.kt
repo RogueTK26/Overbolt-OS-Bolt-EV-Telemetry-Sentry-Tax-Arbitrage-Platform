@@ -49,7 +49,7 @@ import kotlinx.coroutines.withContext
         ShiftAuditLogEntity::class,
         CustodyDayRecordEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(OverBoltTypeConverters::class)
@@ -128,6 +128,33 @@ abstract class OverBoltDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit lossless Room migration from schema version 3 -> 4 (Absorbed MileAudit Pro fields).
+         * Adds `gracePeriodMinutes`, `ocrMatchBufferMinutes`, and `homeOfficeQualified` to `trips`,
+         * adds the missing 2022 H1 IRS rate ($0.585), and updates the 2026 medical rate to $0.205/mi
+         * without disturbing any stored user data.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `trips` ADD COLUMN `gracePeriodMinutes` INTEGER NOT NULL DEFAULT 5")
+                db.execSQL("ALTER TABLE `trips` ADD COLUMN `ocrMatchBufferMinutes` INTEGER NOT NULL DEFAULT 45")
+                db.execSQL("ALTER TABLE `trips` ADD COLUMN `homeOfficeQualified` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE `tax_rules` SET `medicalMovingRatePerMile` = 0.205 " +
+                        "WHERE `taxYear` = 2026 AND ABS(`medicalMovingRatePerMile` - 0.21) < 0.001"
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `tax_rules` (`taxYear`, `effectiveStartDate`, `effectiveEndDate`, `businessRatePerMile`, `medicalMovingRatePerMile`, `charityRatePerMile`)
+                    SELECT 2022, '2022-01-01', '2022-06-30', 0.585, 0.18, 0.14
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM `tax_rules` WHERE `taxYear` = 2022 AND `effectiveStartDate` = '2022-01-01'
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): OverBoltDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -135,8 +162,7 @@ abstract class OverBoltDatabase : RoomDatabase() {
                     OverBoltDatabase::class.java,
                     "overbolt_os.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -189,13 +215,13 @@ abstract class OverBoltDatabase : RoomDatabase() {
             if (dao.getAllTaxRulesOnce().isEmpty()) {
                 dao.insertTaxRules(
                     listOf(
-                        // Official IRS Standard Business Mileage Rates (2022–2026)
+                        // Official IRS Standard Mileage Rates (2022 H1/H2 split–2026)
                         TaxRuleEntity(
                             taxYear = 2026,
                             effectiveStartDate = "2026-01-01",
                             effectiveEndDate = "2026-12-31",
                             businessRatePerMile = 0.725,
-                            medicalMovingRatePerMile = 0.21,
+                            medicalMovingRatePerMile = 0.205,
                             charityRatePerMile = 0.14
                         ),
                         TaxRuleEntity(
@@ -228,6 +254,14 @@ abstract class OverBoltDatabase : RoomDatabase() {
                             effectiveEndDate = "2022-12-31",
                             businessRatePerMile = 0.625,
                             medicalMovingRatePerMile = 0.22,
+                            charityRatePerMile = 0.14
+                        ),
+                        TaxRuleEntity(
+                            taxYear = 2022,
+                            effectiveStartDate = "2022-01-01",
+                            effectiveEndDate = "2022-06-30",
+                            businessRatePerMile = 0.585,
+                            medicalMovingRatePerMile = 0.18,
                             charityRatePerMile = 0.14
                         )
                     )

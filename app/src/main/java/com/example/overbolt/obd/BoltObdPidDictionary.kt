@@ -88,11 +88,15 @@ object BoltObdPidDictionary {
     const val PID_GEAR_SELECTOR_POSITION    = "22193E" // Shifter Position (P / R / N / D / L)
     const val PID_CABIN_INTERIOR_TEMP       = "221450" // Cabin Interior Temp (°C)
 
-    // Lifetime Cumulative Counters inside BECM (7E4)
-    const val PID_LIFETIME_KWH_CHARGED_AC   = "2243C0"
-    const val PID_LIFETIME_KWH_CHARGED_DCFC = "2243C2"
-    const val PID_LIFETIME_KWH_DISCHARGED   = "2243C4"
-    const val PID_LIFETIME_KWH_REGEN        = "2243C6"
+    // Lifetime Cumulative Counters inside BECM (7E4): 2243A0..A3 primary (u32/1000.0), 2243C0..C6 fallback (/10.0)
+    const val PID_LIFETIME_KWH_CHARGED_AC       = "2243A0"
+    const val PID_LIFETIME_KWH_CHARGED_DCFC     = "2243A1"
+    const val PID_LIFETIME_KWH_DISCHARGED       = "2243A2"
+    const val PID_LIFETIME_KWH_REGEN            = "2243A3"
+    const val PID_LIFETIME_KWH_CHARGED_AC_ALT   = "2243C0"
+    const val PID_LIFETIME_KWH_CHARGED_DCFC_ALT = "2243C2"
+    const val PID_LIFETIME_KWH_DISCHARGED_ALT   = "2243C4"
+    const val PID_LIFETIME_KWH_REGEN_ALT        = "2243C6"
 
     // TPMS 4-Wheel Pressure PIDs on BCM (241 -> 641 and legacy 741 -> 749)
     const val PID_TPMS_PRESSURE_FL          = "223115"
@@ -148,8 +152,9 @@ object BoltObdPidDictionary {
     )
 
     /**
-     * Cleans raw ELM327 output by removing whitespace, prompts ('>'), and ISO-TP multi-frame
-     * sequence prefixes ("0:", "1:", "2:") so the remaining string is pure uppercase hex.
+     * Cleans raw ELM327 output by removing whitespace, prompts ('>'), optional ATH1 11-bit CAN
+     * RX headers (e.g., 7EC, 7E9, 7EA, 641, 749, 7E8), ISO-TP single-frame length PCI bytes, and
+     * multi-frame sequence prefixes ("0:", "1:", "2:" / "10xx", "21..") into pure uppercase hex.
      */
     private fun normalizeObdHex(rawResponse: String): String {
         val noPrompt = rawResponse
@@ -161,17 +166,66 @@ object BoltObdPidDictionary {
             .filter { it.isNotEmpty() && !it.startsWith("SEARCHING") }
 
         val sb = StringBuilder()
+        var inRawMultiFrame = false
         for (line in lines) {
-            // Strip ISO-TP multi-frame line headers like "0:", "1:", "2:" and optional 3-char byte length line ("014")
-            val stripped = line.replace(Regex("^[0-9A-F]:"), "").replace(" ", "")
-            // Skip pure 3-hex-digit ISO-TP total length header lines (e.g. "00A" or "014")
-            if (stripped.length == 3 && stripped.all { it in '0'..'9' || it in 'A'..'F' }) {
+            var s = line.replace(" ", "")
+            if (s.isEmpty()) continue
+            if (invalidObdTokens.any { s.contains(it) }) {
+                sb.append(s)
                 continue
             }
-            sb.append(stripped)
+
+            // Strip optional ATH1 11-bit CAN RX header (e.g., 7EC, 7E9, 7EA, 641, 749, 7E8)
+            val hasAth1Header = s.length >= 5 && CAN_RX_HEADER_REGEX.containsMatchIn(s)
+            if (hasAth1Header) {
+                s = s.substring(3)
+            }
+
+            // Strip ISO-TP multi-frame formatted prefixes like "0:", "1:", "2:"
+            s = s.replace(Regex("^[0-9A-F]:"), "")
+
+            // Skip pure 3-hex-digit ISO-TP total byte length header lines (e.g., "00A" or "014")
+            if (s.length == 3 && s.all { it in '0'..'9' || it in 'A'..'F' }) {
+                continue
+            }
+
+            // Handle raw ISO-TP frames when ATH1 is enabled:
+            //  - First Frame: 1LLL + payload (e.g., 100E6243AF...)
+            //  - Consecutive Frame: 2N + payload (e.g., 21AABB...)
+            //  - Single Frame: 0L + payload (e.g., 04628334B5 or 037F2231 + optional padding)
+            if (hasAth1Header && s.length >= 6 && s.startsWith("1") &&
+                (s.substring(4, 6) == "62" || s.substring(4, 6) == "41")
+            ) {
+                inRawMultiFrame = true
+                s = s.substring(4)
+            } else if (inRawMultiFrame && hasAth1Header && s.length >= 4 && s[0] == '2') {
+                s = s.substring(2)
+            } else if (s.length >= 6 && s[0] == '0' && s[1] in '1'..'7' &&
+                (s.substring(2, 4) == "62" || s.substring(2, 4) == "41" || s.substring(2, 4) == "7F")
+            ) {
+                inRawMultiFrame = false
+                val byteLen = s[1].digitToInt(16)
+                val maxHexEnd = minOf(s.length, 2 + byteLen * 2)
+                s = s.substring(2, maxHexEnd)
+            } else if (s.startsWith("62") || s.startsWith("41")) {
+                inRawMultiFrame = false
+            }
+
+            sb.append(s)
         }
         return sb.toString()
     }
+
+    private fun findEchoAtByteBoundary(cleanedHex: String, echoPrefix: String): Int {
+        var idx = cleanedHex.indexOf(echoPrefix)
+        while (idx >= 0) {
+            if (idx % 2 == 0) return idx
+            idx = cleanedHex.indexOf(echoPrefix, idx + 1)
+        }
+        return -1
+    }
+
+    private val CAN_RX_HEADER_REGEX = Regex("^(?:7E[8-F]|641|749)(?:[0-9A-F]:|[0-3][0-9A-F]|62|41|7F)")
 
     /**
      * Strictly parses a GM Mode 22 response ("62 XX YY <payload bytes>").
@@ -190,7 +244,7 @@ object BoltObdPidDictionary {
         if (cleaned.startsWith("7F22") || cleaned.contains("037F22")) return ByteArray(0)
 
         val echoPrefix = "62" + expectedPidHex.removePrefix("22").uppercase()
-        val idx = cleaned.indexOf(echoPrefix)
+        val idx = findEchoAtByteBoundary(cleaned, echoPrefix)
         // STRICT: If the positive echo is NOT present, NEVER fall back to parsing raw text!
         if (idx < 0) return ByteArray(0)
 
@@ -215,7 +269,7 @@ object BoltObdPidDictionary {
         if (cleaned.startsWith("7F01") || cleaned.contains("037F01")) return ByteArray(0)
 
         val echoPrefix = "41" + expectedPidHex.removePrefix("01").uppercase()
-        val idx = cleaned.indexOf(echoPrefix)
+        val idx = findEchoAtByteBoundary(cleaned, echoPrefix)
         if (idx < 0) return ByteArray(0)
 
         val payloadHex = cleaned.substring(idx + echoPrefix.length)
@@ -301,8 +355,8 @@ object BoltObdPidDictionary {
         return ah.takeIf { it in 100.0..230.0 }
     }
 
-    /** Converts Amp-Hours to usable kWh using 96 series cell groups * 3.70V nominal = 355.2V. */
-    fun calculateTotalUsablePackKwh(capacityAh: Double): Double = (capacityAh * 355.2) / 1000.0
+    /** Converts Amp-Hours to usable kWh using the verified Bolt EV factor (capacityAh * 0.352). */
+    fun calculateTotalUsablePackKwh(capacityAh: Double): Double = capacityAh * 0.352
 
     /** Exact kWh left in the pack even when the Bolt dash flashes "LOW". */
     fun calculateRemainingKwh(rawSocPercent: Double, totalPackKwh: Double): Double =
@@ -372,13 +426,20 @@ object BoltObdPidDictionary {
     }
 
     /**
-     * BECM Lifetime Cumulative Energy Counters (2243C0 AC, 2243C2 DCFC, 2243C4 Discharged, 2243C6 Regen).
-     * Decodes 4-byte (`u32 / 10.0` kWh) or 2-byte (`u16 / 10.0` kWh) counters with plausibility check.
+     * BECM Lifetime Cumulative Energy Counters:
+     *  - Primary `2243A0..2243A3`: 4-byte counters scaled as `u32 / 1000.0` kWh
+     *  - Fallback `2243C0..2243C6`: 4-byte or 2-byte counters scaled as `/ 10.0` kWh
      */
-    fun decodeLifetimeKwh(bytes: ByteArray): Double? {
+    fun decodeLifetimeKwhMilli(bytes: ByteArray): Double? {
+        if (bytes.size < 4) return null
+        val kwh = u32(bytes[0], bytes[1], bytes[2], bytes[3]) / 1000.0
+        return kwh.takeIf { it in 0.0..250_000.0 }
+    }
+
+    fun decodeLifetimeKwh(bytes: ByteArray, divisor: Double = 10.0): Double? {
         val kwh = when {
-            bytes.size >= 4 -> u32(bytes[0], bytes[1], bytes[2], bytes[3]) / 10.0
-            bytes.size >= 2 -> u16(bytes[0], bytes[1]) / 10.0
+            bytes.size >= 4 -> u32(bytes[0], bytes[1], bytes[2], bytes[3]) / divisor
+            bytes.size >= 2 -> u16(bytes[0], bytes[1]) / divisor
             else -> return null
         }
         return kwh.takeIf { it in 0.0..250_000.0 }
@@ -588,8 +649,8 @@ object BoltObdPidDictionary {
         )
     }
 
-    /** Coasting sweet-spot helper: returns true when net power is within +/- 1.2 kW of zero. */
+    /** Coasting sweet-spot helper: returns true when net power is within +/- 0.8 kW of zero. */
     fun isInCoastingSweetSpot(instantPowerKw: Double, speedMph: Double): Boolean {
-        return speedMph > 12.0 && abs(instantPowerKw) <= 1.2
+        return speedMph > 12.0 && abs(instantPowerKw) <= 0.8
     }
 }

@@ -59,10 +59,25 @@ fun SensoryAacAndGuardianCard(
     var tagFilterDraft by remember(settings.guardianTagFilterName) {
         mutableStateOf(settings.guardianTagFilterName)
     }
-    val guardianStatus = remember(bleDevices, settings.guardianTagFilterName) {
+    var lastSeenGuardianMs by remember(settings.guardianTagFilterName) {
+        mutableStateOf<Long?>(null)
+    }
+    LaunchedEffect(bleDevices, settings.guardianTagFilterName) {
+        val filter = settings.guardianTagFilterName.trim()
+        if (filter.isNotBlank()) {
+            val matched = bleDevices.any {
+                it.name.contains(filter, ignoreCase = true) || it.address.contains(filter, ignoreCase = true)
+            }
+            if (matched) {
+                lastSeenGuardianMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val guardianStatus = remember(bleDevices, settings.guardianTagFilterName, lastSeenGuardianMs) {
         OverBoltDriverSafetyAndCareEngine.evaluateGuardianTag(
             discoveredDevices = bleDevices,
-            configuredTagFilter = settings.guardianTagFilterName
+            configuredTagFilter = settings.guardianTagFilterName,
+            lastSeenEpochMs = lastSeenGuardianMs
         )
     }
 

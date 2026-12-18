@@ -214,7 +214,7 @@ fun DriverSafetyAndGigCockpitSection(
                     Text(
                         text = "• ${timeFmt.format(Date(hit.timestampEpochMs))} — ${String.format(Locale.US, "%.2fG", hit.peakVerticalG)} @ ${hit.speedMphAtImpact.toInt()} mph (${hit.severityLabel})",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = if (hit.peakVerticalG >= 3.2) FaultCrimson else ThermalAmber
+                        color = if (hit.peakVerticalG >= 3.5) FaultCrimson else ThermalAmber
                     )
                 }
             }

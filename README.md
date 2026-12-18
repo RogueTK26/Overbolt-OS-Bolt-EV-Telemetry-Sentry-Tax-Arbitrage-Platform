@@ -66,11 +66,11 @@ OverBolt OS ships with **2021 Chevy Bolt EV Reference Rig** as the **default pro
 ### 3. IRS Schedule C Tax Ledger, 6-Tab `.xlsx`, Dry-Run Schema v2.0.0 & MRE 902(14) PDF
 - **Trip, Odometer & FLSA/Custody Vault:** Classify Business, Commute, Personal, Medical, and Charity drives with dynamic IRS mileage rate sync ([`docs/irs_mileage_rates.json`](docs/irs_mileage_rates.json)) and manual overrides, plus generic PII-free local FLSA pre-shift timewarp audit and Multi-Gate Timing Firewall checklist.
 - **Time-Machine Catch-Up Importers:** Low-RAM streaming Google `Timeline.json` importer, ABRP/charging CSV importer, and 100% on-device **ML Kit OCR** for charger/gig screenshots (swappable via `ReceiptOcrProvider` for pure-FOSS F-Droid forks).
-- **6-Tab `.xlsx` Workbook, Dry-Run JSON v2.0.0 & Certified PDF (Updated):** Pure-Kotlin 6-tab Excel export (`Trips`, `Charging`, `BatteryHealth`, `OdometerVault`, `FLSA_ShiftAudit`, `CustodyEvidence`), two-step SHA-256 dry-run validated `.overbolt.json` backup/restore, and tamper-evident **MRE 902(14)** certified PDF generator — exported via Android SAF Save Picker or optional WebDAV/NAS with zero hardcoded cloud accounts.
+- **6-Tab `.xlsx` Workbook, Dry-Run JSON v2.0.0 & Certified PDF (Updated):** Pure-Kotlin 6-tab Excel export (`Trips`, `Charging`, `BatteryHealth`, `OdometerVault`, `FLSA ShiftAudit`, `CustodyEvidence`), two-step SHA-256 dry-run validated `.overbolt.json` backup/restore, and tamper-evident **MRE 902(14)** certified PDF generator — exported via Android SAF Save Picker or optional WebDAV/NAS with zero hardcoded cloud accounts.
 
 ### 4. 96-Cell Battery Health, Auto-Advancing Baseline Vault, DCFC Cliffs & Frost Coach
 - **On-Demand 96-Cell BECM Scanner & Honest SOH (v2.1 Upgraded):** Dedicated **"Scan All 96 Bolt Cells (BECM 7E4)"** trigger with live `0..96` progress sweep (`0x4001`/`0x4041`), millivolt spread alerting, honest `2245F9` Ah SOH (`-- %` until BECM replies), plain-English GM DTC decoder/clearer, and **Independent EV Mechanic Finder** (Maps, EV Repair Directory, EV Service Guide, GetEVCar).
-- **Auto-Advancing OBD-II Baseline Mileage Vault (v2.1 Upgraded):** Permanently protects your untouched dash trip meter and automatically advances it from live ECU odometer deltas (`LiveTrip = SavedTrip + (LiveOdo - SavedOdo)`), while auto-filling real BECM lifetime AC, DCFC, Discharged, and Regen kWh counters.
+- **Auto-Advancing OBD-II Baseline Mileage Vault (v2.1 Upgraded):** Permanently protects your untouched dash trip meter and automatically advances it from live ECU odometer deltas (`LiveTrip = SavedTrip + (LiveOdo - SavedOdo)`), while auto-filling real BECM lifetime AC, DCFC, Discharged, and Regen kWh counters (`2243A0..A3`).
 - **DCFC 55%/68% Taper Cliffs & 7.5 kW Frost Coach:** Custom local MP3/WAV cliff alerts + Amazfit watch haptics, Visited Charger Directory, 4-wheel Virtual TPMS rotation matrix (`BCM 241/741`), and Open-Meteo windshield frost thaw estimates.
 
 ### 5. Adaptive Sentry Mode, 42°C Thermal Guard & Hardened LILYGO T-SIM7670G-S3 Firmware
@@ -78,7 +78,7 @@ OverBolt OS ships with **2021 Chevy Bolt EV Reference Rig** as the **default pro
 ![Adaptive Sentry Mode](docs/assets/hero_adaptive_sentry.jpg)
 
 - **Multi-Sensor Perimeter Defense & Spare Phone Node:** Combines CameraX optical motion, accelerometer shock/tow, GPS geofence drift, and OBD2 wake detection, plus 10.2" PIN-locked Delivery Placard, 10-Min Family Pass, Trusted BLE allowlist, 42°C Wireless Thermal Guard, and Global High-Bandwidth Unlimited SIM Data Mode (with Wi-Fi-First default and cellular emergency override).
-- **Hardened LILYGO T-SIM7670G-S3 Bridge (`firmware/OverBolt_ESP32S3_SentryBridge.ino`, Updated):** Isolates a spare 315MHz HYQ4AA Bolt EV fob via an HY-M154 4-channel PC817 board (`CH1 GPIO 4` = Fob +3.3V Rail DEFAULT LOW `0.0V` with strict **4.5s hardware watchdog**, `CH2 GPIO 5` Lock, `CH3 GPIO 6` Remote Start, `CH4 GPIO 7` Unlock, `GPIO 15` IIWEY N5 Wi-Fi wake). Adds Molicel P30B PMU protection (`2.0°C..55.0°C`, `4.05V` max), 1NCE LTE fallback (`iot.1nce.net`), constant-time `X-OverBolt-Token` auth, Sentry Fob Hard Lockout, `/api/blizzard-cycle` (2x 20m defrost), and `/api/loaner-unlock` (25s authenticated lost-key start window).
+- **Hardened LILYGO T-SIM7670G-S3-Standard (H802) Bridge (`firmware/OverBolt_ESP32S3_SentryBridge.ino`, Updated):** Uses canonical H802 QSPI N16R2 pinout (`MODEM 4/5/6/7/8/42/46` reserved, `TPS63020 GPIO 42 HIGH`, `PWRKEY GPIO 46 >= 1000ms` pulse, `OVERBOLT_HAS_AXP2101_PMU=0` with GPIO 8 ADC software guard), isolates a spare 315MHz HYQ4AA Bolt EV fob via an HY-M154 PC817 board (`CH1 GPIO 15` = Direct Fob +3.3V Rail DEFAULT LOW `0.0V` with compile-time `static_assert` **4.5s hardware watchdog**, `CH2 GPIO 16` Lock, `CH3 GPIO 35` Remote Start, `CH4 GPIO 36` Unlock, `GPIO 38` IIWEY N5 Wi-Fi wake). Adds Molicel P30B cell protection, 1NCE LTE fallback (`iot.1nce.net`), constant-time `X-OverBolt-Token` auth, Sentry Fob Hard Lockout, `/api/blizzard-cycle` (2x 20m defrost), and `/api/loaner-unlock` (25s authenticated lost-key start window).
 
 ### 6. Passenger Care, Sensory-Safe AAC Board, BLE Guardian Tag & Police Traffic Stop Shield
 
@@ -89,7 +89,7 @@ OverBolt OS ships with **2021 Chevy Bolt EV Reference Rig** as the **default pro
 
 ![Police Traffic Stop Live Evidence Shield](docs/assets/hero_traffic_stop.jpg)
 
-- **Biometric-Locked Police Traffic Stop Shield:** 1-tap trigger (Cockpit, Stop screen, NavRail, or Amazfit watch) locks the full-screen dash with a legal recording notice and scannable ZXing public livestream QR code, preserves the 5-minute rolling pre-stop buffer + continuous video/audio + IIWEY N5 dash cam clips, fires optional multi-platform social alerts (Bluesky, Threads, Facebook, X, Reddit, Instagram, Telegram, Discord, custom webhooks), requires Primary Phone `BiometricPrompt` to stop, and includes a safe Practice Test Drill.
+- **Biometric-Locked Police Traffic Stop Shield:** 1-tap trigger (Cockpit, Stop screen, NavRail, or Amazfit watch) locks the full-screen dash with a legal recording notice and scannable ZXing public livestream QR code, preserves the 5-minute rolling pre-stop buffer + continuous video/audio + IIWEY N5 dash cam clips, fires optional multi-platform social alerts (Bluesky, Threads, Facebook, X, Reddit, Instagram, Telegram, Discord, custom webhooks), requires Primary Phone `BiometricPrompt` to stop, and includes a safe Practice Test Drill with a strict social-broadcast firewall.
 
 ### 7. Car Display Theater (10.2" Android Auto Mirroring + Phone-Account Chrome Tabs), IIWEY N5 & Watch
 - **Car Display Theater & 10.2" Dash Mirroring (v2.1 Upgraded):** Cast your real signed-in YouTube app/Chrome tab directly onto the Bolt's 10.2" Android Auto screen via Android 14–17 compliant `DashProjectionService` (`MediaProjection`), or use zero-permission `VirtualDisplay` WebView fallback with direct dash touch forwarding. Explicitly binds **Chrome Custom Tabs** (`CustomTabsClient.getPackageName`) so Android 12+ App Links never hijack `YouTube (Phone Account)` out of Chrome. Includes `-1000ms..+1000ms` lip-sync + Auto-Fix, Right-Side Kid Split, and >5 mph audio-only safety interlock.
@@ -128,17 +128,19 @@ OverBolt OS ships with **2021 Chevy Bolt EV Reference Rig** as the **default pro
 ## Quick Start
 
 ### 1. Automatic GitHub Builds & Seamless In-Place APK Updates (No Play Store Needed!)
-Every push to `main` automatically runs `.github/workflows/android-build.yml`, increments `versionCode`, signs with a consistent keystore, builds both the **Android APK** (with the Amazfit Balance 2 `.zpk` pre-bundled inside) and standalone watch files, and publishes them to the rolling **`latest`** GitHub Release:
-- **1-Tap In-Place Update:** Download `OverBolt-OS-latest-debug.apk` (or `OverBolt-OS-latest-release.apk` once you add optional `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` repo secrets) from **Releases → `latest`** and tap **Update**. Because the signing key stays identical and `versionCode` increases every push, Android updates OverBolt OS in-place without uninstalling—preserving all Room SQLite trips, charging history, and settings!
+Every push to `main` automatically runs `.github/workflows/android-build.yml`, increments `versionCode`, signs releases exclusively from encrypted GitHub Actions Secrets (`OVERBOLT_KEYSTORE_B64`, `OVERBOLT_KEYSTORE_PASSWORD`, `OVERBOLT_KEY_ALIAS`, `OVERBOLT_KEY_PASSWORD` — with an ephemeral generated debug keystore fallback on fork PRs where secrets are unavailable), builds both the **Android APK** (with the Amazfit Balance 2 `.zpk` pre-bundled inside) and standalone watch files, and publishes them to the rolling **`latest`** GitHub Release:
+- **1-Tap In-Place Update:** Download `OverBolt-OS-latest-release.apk` (once `OVERBOLT_KEYSTORE_*` secrets are configured for consistent in-place signing) or `OverBolt-OS-latest-debug.apk` from **Releases → `latest`** and tap **Update**. Because the signing key stays identical and `versionCode` increases every push, Android updates OverBolt OS in-place without uninstalling—preserving all Room SQLite trips, charging history, and settings!
 - **Auto-Update App (Obtainium):** Install the free open-source Android app **Obtainium**, paste your OverBolt OS GitHub repository URL, and toggle **Include prereleases** ON. Obtainium will automatically check every new GitHub build and update OverBolt OS with 1 tap!
-- Tagged releases (`v*`) also publish stable versioned APKs + Watch `.zpk` bundles under **Releases**.
+- Tagged releases (`v*`) also publish stable versioned APKs, `.aab` bundles, and Watch `.zpk` archives under **Releases**.
 
 ### 2. Building the Android App Locally
-Prerequisites: **JDK 21**, **Android SDK 36**, and Android Studio (or command-line Gradle).
+Prerequisites: **JDK 21**, **Android SDK 36**, and Android Studio (or command-line Gradle). **No signing keystores are committed to Git.**
 
 ```bash
-# 1. Decode the included development debug keystore (required by debugConfig)
-base64 --decode debug.keystore.base64 > debug.keystore
+# 1. Generate a local untracked debug keystore once (already gitignored)
+keytool -genkeypair -v -keystore debug.keystore -storepass android \
+  -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+  -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
 # 2. Build the installable Debug APK
 ./gradlew :app:assembleDebug

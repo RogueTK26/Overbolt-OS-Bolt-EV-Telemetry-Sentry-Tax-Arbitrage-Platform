@@ -232,7 +232,8 @@ fun TrafficStopScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterChip(
                                 selected = settings.trafficStopTestSendLiveAlerts,
@@ -240,15 +241,22 @@ fun TrafficStopScreen(
                                 label = { Text("Test Sends Telegram/Discord") },
                                 modifier = Modifier.weight(1f)
                             )
-                            FilterChip(
-                                selected = settings.trafficStopTestSendLiveSocial,
-                                onClick = { viewModel.updateSettings { it.copy(trafficStopTestSendLiveSocial = !it.trafficStopTestSendLiveSocial) } },
-                                label = { Text("Test Posts Live Social") },
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ElevatedGunmetal,
+                                border = BorderStroke(1.dp, RegenEmerald.copy(alpha = 0.6f)),
                                 modifier = Modifier.weight(1f)
-                            )
+                            ) {
+                                Text(
+                                    text = "Social APIs: Strict Dry-Run Firewall",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RegenEmerald,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
                         }
                         Text(
-                            text = "Test Mode runs the exact dashboard, QR code, camera/audio capture, social API checks, and biometric unlock-to-stop — using harmless '[OverBolt OS Test]' wording so nobody panics.",
+                            text = "Test Mode runs the exact dashboard, QR code, camera/audio capture, social API credential checks (strictly dry-run, never posting live), and biometric unlock-to-stop.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CockpitTextSecondary
                         )

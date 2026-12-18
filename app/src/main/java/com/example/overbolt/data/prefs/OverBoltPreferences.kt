@@ -76,11 +76,11 @@ data class OverBoltSettings(
     val manualGasFallbackPrice: Double = 3.49,
     val manualGasStationName: String = "Local Regular 87 Reference",
 
-    // FIFO Battery Pool Persisted Snapshot
-    val poolCurrentKwh: Double = 42.0,
-    val poolPaidDollars: Double = 2.10,
-    val poolFreeSubsidyDollars: Double = 4.62,
-    val poolFreePercent: Double = 65.0,
+    // FIFO Battery Pool Persisted Snapshot (starts empty at 0.0 until first charge or seed import)
+    val poolCurrentKwh: Double = 0.0,
+    val poolPaidDollars: Double = 0.0,
+    val poolFreeSubsidyDollars: Double = 0.0,
+    val poolFreePercent: Double = 0.0,
 
     // Car Display Video Theater & Lag/Sync Calibration
     val theaterLastUrl: String = "https://m.youtube.com",
@@ -110,6 +110,18 @@ data class OverBoltSettings(
     val aacThenItem: String = "Home",
     val timingFirewallChecklistJson: String = "[]",
 
+    // v2.1 Absorbed MileTrack Offline / MileAudit Pro Settings
+    val gracePeriodMinutes: Int = 5,
+    val ocrMatchBufferMinutes: Int = 45,
+    val homeOfficeQualified: Boolean = false,
+    val googleRoadsApiKey: String = "",
+
+    // v2.1 Absorbed MileTrack Offline / MileAudit Pro Settings
+    val gracePeriodMinutes: Int = 5,
+    val ocrMatchBufferMinutes: Int = 45,
+    val homeOfficeQualified: Boolean = false,
+    val googleRoadsApiKey: String = "",
+
     // =====================================================================================
     // GLOBAL HIGH-BANDWIDTH DATA MODE (Unlimited SIM e.g. Mint Mobile Priority Cap)
     // =====================================================================================
@@ -138,7 +150,7 @@ data class OverBoltSettings(
     val telegramChatId: String = "",
     val discordWebhookUrl: String = "",
     val sparePhoneSyncBaseUrl: String = "http://192.168.43.1:8788",
-    val sentryDisarmPin: String = "2021",
+    val sentryDisarmPin: String = "0000",
     val fobHardLockoutActive: Boolean = false,
     // Lowers Sentry thermal auto-pause from 45°C to 42°C for in-car spare phones (e.g. OnePlus 9 Pro on 10W-15W Qi/MagSafe wireless charging)
     val wirelessChargingThermalGuard: Boolean = false,
@@ -163,7 +175,7 @@ data class OverBoltSettings(
     val trafficStopRequireBiometricStop: Boolean = true,
     val trafficStopRollingBufferEnabled: Boolean = true,
     val trafficStopTestSendLiveSocial: Boolean = false,
-    val trafficStopTestSendLiveAlerts: Boolean = true,
+    val trafficStopTestSendLiveAlerts: Boolean = false,
 
     // Multi-Platform Social Auto-Poster Credentials (stored strictly locally in DataStore)
     val socialBlueskyEnabled: Boolean = false,
@@ -273,6 +285,18 @@ class OverBoltPreferences(private val context: Context) {
         val AAC_FIRST_ITEM = stringPreferencesKey("aac_first_item")
         val AAC_THEN_ITEM = stringPreferencesKey("aac_then_item")
         val TIMING_FIREWALL_JSON = stringPreferencesKey("timing_firewall_json")
+
+        // Absorbed MileTrack Offline / MileAudit Pro Keys
+        val GRACE_PERIOD_MINUTES = intPreferencesKey("grace_period_minutes")
+        val OCR_MATCH_BUFFER_MINUTES = intPreferencesKey("ocr_match_buffer_minutes")
+        val HOME_OFFICE_QUALIFIED = booleanPreferencesKey("home_office_qualified")
+        val GOOGLE_ROADS_API_KEY = stringPreferencesKey("google_roads_api_key")
+
+        // Absorbed MileTrack Offline / MileAudit Pro Keys
+        val GRACE_PERIOD_MINUTES = intPreferencesKey("grace_period_minutes")
+        val OCR_MATCH_BUFFER_MINUTES = intPreferencesKey("ocr_match_buffer_minutes")
+        val HOME_OFFICE_QUALIFIED = booleanPreferencesKey("home_office_qualified")
+        val GOOGLE_ROADS_API_KEY = stringPreferencesKey("google_roads_api_key")
 
         // Global High-Bandwidth Data Mode
         val HIGH_BW_ENABLED = booleanPreferencesKey("high_bw_enabled")
@@ -386,14 +410,14 @@ class OverBoltPreferences(private val context: Context) {
         homeBaselineRatePerKwh = prefs[Keys.HOME_RATE] ?: 0.16,
         manualGasFallbackPrice = prefs[Keys.GAS_PRICE] ?: 3.49,
         manualGasStationName = prefs[Keys.GAS_STATION] ?: "Local Regular 87 Reference",
-        poolCurrentKwh = prefs[Keys.POOL_KWH] ?: 42.0,
-        poolPaidDollars = prefs[Keys.POOL_PAID_USD] ?: 2.10,
-        poolFreeSubsidyDollars = prefs[Keys.POOL_FREE_USD] ?: 4.62,
-        poolFreePercent = prefs[Keys.POOL_FREE_PCT] ?: 65.0,
+        poolCurrentKwh = prefs[Keys.POOL_KWH] ?: 0.0,
+        poolPaidDollars = prefs[Keys.POOL_PAID_USD] ?: 0.0,
+        poolFreeSubsidyDollars = prefs[Keys.POOL_FREE_USD] ?: 0.0,
+        poolFreePercent = prefs[Keys.POOL_FREE_PCT] ?: 0.0,
         theaterLastUrl = prefs[Keys.THEATER_URL] ?: "https://m.youtube.com",
         theaterAudioDelayMs = prefs[Keys.THEATER_AUDIO_DELAY] ?: 0,
         theaterQualityMode = prefs[Keys.THEATER_QUALITY] ?: "LOW_LAG_480P",
-        theaterAudioGainPercent = prefs[Keys.THEATER_GAIN] ?: 100,
+        theaterAudioGainPercent = (prefs[Keys.THEATER_GAIN] ?: 100).coerceIn(100, 150),
         theaterSoftwareProjectionFix = prefs[Keys.THEATER_SW_LAYER] ?: false,
         theaterAutoAudioOnlyWhenDriving = prefs[Keys.THEATER_AUTO_AUDIO_DRIVE] ?: true,
         theaterPassengerRightSplitEnabled = prefs[Keys.THEATER_RIGHT_SPLIT] ?: false,
@@ -410,6 +434,14 @@ class OverBoltPreferences(private val context: Context) {
         aacFirstItem = prefs[Keys.AAC_FIRST_ITEM] ?: "Drive",
         aacThenItem = prefs[Keys.AAC_THEN_ITEM] ?: "Home",
         timingFirewallChecklistJson = prefs[Keys.TIMING_FIREWALL_JSON] ?: "[]",
+        gracePeriodMinutes = prefs[Keys.GRACE_PERIOD_MINUTES] ?: 5,
+        ocrMatchBufferMinutes = prefs[Keys.OCR_MATCH_BUFFER_MINUTES] ?: 45,
+        homeOfficeQualified = prefs[Keys.HOME_OFFICE_QUALIFIED] ?: false,
+        googleRoadsApiKey = prefs[Keys.GOOGLE_ROADS_API_KEY] ?: "",
+        gracePeriodMinutes = prefs[Keys.GRACE_PERIOD_MINUTES] ?: 5,
+        ocrMatchBufferMinutes = prefs[Keys.OCR_MATCH_BUFFER_MINUTES] ?: 45,
+        homeOfficeQualified = prefs[Keys.HOME_OFFICE_QUALIFIED] ?: false,
+        googleRoadsApiKey = prefs[Keys.GOOGLE_ROADS_API_KEY] ?: "",
         highBandwidthModeEnabled = prefs[Keys.HIGH_BW_ENABLED] ?: false,
         monthlyPriorityCapGb = prefs[Keys.HIGH_BW_CAP_GB] ?: 40.0,
         softThrottlePercent = prefs[Keys.HIGH_BW_SOFT_THROTTLE] ?: 85,
@@ -431,7 +463,7 @@ class OverBoltPreferences(private val context: Context) {
         telegramChatId = prefs[Keys.TELEGRAM_CHAT_ID] ?: "",
         discordWebhookUrl = prefs[Keys.DISCORD_WEBHOOK_URL] ?: "",
         sparePhoneSyncBaseUrl = prefs[Keys.SPARE_SYNC_URL] ?: "http://192.168.43.1:8788",
-        sentryDisarmPin = prefs[Keys.SENTRY_PIN] ?: "2021",
+        sentryDisarmPin = prefs[Keys.SENTRY_PIN] ?: "0000",
         fobHardLockoutActive = prefs[Keys.FOB_HARD_LOCKOUT] ?: false,
         wirelessChargingThermalGuard = prefs[Keys.WIRELESS_THERMAL_GUARD] ?: false,
         careModeCustomMessage = prefs[Keys.CARE_MSG]
@@ -448,8 +480,8 @@ class OverBoltPreferences(private val context: Context) {
             ?: OverBoltSettings.DEFAULT_TRAFFIC_STOP_LEGAL_NOTICE,
         trafficStopRequireBiometricStop = prefs[Keys.TS_BIOMETRIC_STOP] ?: true,
         trafficStopRollingBufferEnabled = prefs[Keys.TS_ROLLING_BUFFER] ?: true,
-        trafficStopTestSendLiveSocial = prefs[Keys.TS_TEST_SEND_SOCIAL] ?: false,
-        trafficStopTestSendLiveAlerts = prefs[Keys.TS_TEST_SEND_ALERTS] ?: true,
+        trafficStopTestSendLiveSocial = false,
+        trafficStopTestSendLiveAlerts = prefs[Keys.TS_TEST_SEND_ALERTS] ?: false,
         socialBlueskyEnabled = prefs[Keys.SOC_BSKY_EN] ?: false,
         socialBlueskyHandle = prefs[Keys.SOC_BSKY_HANDLE] ?: "",
         socialBlueskyAppPassword = prefs[Keys.SOC_BSKY_PASS] ?: "",
@@ -543,6 +575,14 @@ class OverBoltPreferences(private val context: Context) {
             prefs[Keys.AAC_FIRST_ITEM] = updated.aacFirstItem.ifBlank { "Drive" }
             prefs[Keys.AAC_THEN_ITEM] = updated.aacThenItem.ifBlank { "Home" }
             prefs[Keys.TIMING_FIREWALL_JSON] = updated.timingFirewallChecklistJson
+            prefs[Keys.GRACE_PERIOD_MINUTES] = updated.gracePeriodMinutes.coerceIn(0, 60)
+            prefs[Keys.OCR_MATCH_BUFFER_MINUTES] = updated.ocrMatchBufferMinutes.coerceIn(5, 240)
+            prefs[Keys.HOME_OFFICE_QUALIFIED] = updated.homeOfficeQualified
+            prefs[Keys.GOOGLE_ROADS_API_KEY] = updated.googleRoadsApiKey.trim()
+            prefs[Keys.GRACE_PERIOD_MINUTES] = updated.gracePeriodMinutes.coerceIn(0, 60)
+            prefs[Keys.OCR_MATCH_BUFFER_MINUTES] = updated.ocrMatchBufferMinutes.coerceIn(5, 240)
+            prefs[Keys.HOME_OFFICE_QUALIFIED] = updated.homeOfficeQualified
+            prefs[Keys.GOOGLE_ROADS_API_KEY] = updated.googleRoadsApiKey.trim()
 
             prefs[Keys.HIGH_BW_ENABLED] = updated.highBandwidthModeEnabled
             prefs[Keys.HIGH_BW_CAP_GB] = updated.monthlyPriorityCapGb.coerceIn(1.0, 500.0)

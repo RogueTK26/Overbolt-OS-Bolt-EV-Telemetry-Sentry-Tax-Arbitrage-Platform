@@ -608,7 +608,7 @@ class OverBoltAutoVideoScreen(carContext: CarContext) : Screen(carContext), Defa
             surface,
             w,
             h,
-            "VEHICLE IN MOTION (>5 mph)\nVideo Paused — Audio Continues Over Bolt Speakers"
+            "AUDIO ONLY - VEHICLE MOVING\nSpeed >5 mph — Video Paused Over Bolt Speakers"
         )
     }
 

@@ -41,7 +41,7 @@ data class PotholeHitEvent(
     val timestampEpochMs: Long,
     val peakVerticalG: Double,
     val speedMphAtImpact: Double,
-    val severityLabel: String // "MODERATE (2.2-3.2G)" | "SEVERE (>3.2G)"
+    val severityLabel: String // "MODERATE (2.2-3.5G)" | "SEVERE (>=3.5G)"
 )
 
 data class DawnGlareAssessment(
@@ -183,7 +183,7 @@ object OverBoltDriverSafetyAndCareEngine {
 
         val verdict = when {
             hourly >= 24.0 && perMile >= 1.50 -> "STRONG_ACCEPT"
-            hourly >= 17.0 && perMile >= 1.00 -> "BORDERLINE"
+            hourly >= 16.0 -> "BORDERLINE"
             else -> "DECLINE"
         }
 
@@ -202,11 +202,17 @@ object OverBoltDriverSafetyAndCareEngine {
 
     /**
      * Matches real scanned BLE beacons/tags against a user-configured guardian tag name or MAC prefix.
+     * Enforces canonical RSSI bands:
+     *  - `SAFE_IN_RANGE`: `rssi > -78 dBm`
+     *  - `WEAK_SIGNAL`: `rssi in -90..-78 dBm` (or temporarily unseen <= 12s after prior sighting)
+     *  - `OUT_OF_RANGE_ALERT`: `rssi < -90 dBm` or missing `> 12s`
      */
     fun evaluateGuardianTag(
         discoveredDevices: List<ScannedBleDevice>,
         configuredTagFilter: String,
-        weakRssiThresholdDbm: Int = -82
+        lastSeenEpochMs: Long? = null,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        missingTimeoutMs: Long = 12_000L
     ): GuardianTagStatus {
         val filter = configuredTagFilter.trim()
         if (filter.isBlank()) {
@@ -222,23 +228,41 @@ object OverBoltDriverSafetyAndCareEngine {
                 dev.address.contains(filter, ignoreCase = true)
         }
         return when {
-            match == null -> GuardianTagStatus(
+            match == null -> {
+                val elapsedMs = if (lastSeenEpochMs != null) (nowEpochMs - lastSeenEpochMs).coerceAtLeast(0L) else null
+                if (elapsedMs != null && elapsedMs <= missingTimeoutMs) {
+                    GuardianTagStatus(
+                        state = "WEAK_SIGNAL",
+                        matchedLabel = filter,
+                        rssiDbm = null,
+                        summary = "Guardian tag '$filter' momentarily missing (${elapsedMs / 1000L}s <= 12s grace)."
+                    )
+                } else {
+                    GuardianTagStatus(
+                        state = "OUT_OF_RANGE_ALERT",
+                        matchedLabel = filter,
+                        rssiDbm = null,
+                        summary = "Guardian BLE tag '$filter' out of range or missing > 12s. Tap Scan BLE to refresh."
+                    )
+                }
+            }
+            match.rssi < -90 -> GuardianTagStatus(
                 state = "OUT_OF_RANGE_ALERT",
-                matchedLabel = filter,
-                rssiDbm = null,
-                summary = "Guardian BLE tag '$filter' not detected in latest BLE scan. Tap Scan BLE to refresh."
+                matchedLabel = "${match.name} (${match.address})",
+                rssiDbm = match.rssi,
+                summary = "OUT OF RANGE (${match.rssi} dBm < -90 dBm) — guardian tag is far from vehicle!"
             )
-            match.rssi < weakRssiThresholdDbm -> GuardianTagStatus(
+            match.rssi <= -78 -> GuardianTagStatus(
                 state = "WEAK_SIGNAL",
                 matchedLabel = "${match.name} (${match.address})",
                 rssiDbm = match.rssi,
-                summary = "Signal weakening (${match.rssi} dBm) — tag is moving farther from the vehicle."
+                summary = "Signal weakening (${match.rssi} dBm, -78..-90 dBm) — tag is moving farther from the vehicle."
             )
             else -> GuardianTagStatus(
                 state = "SAFE_IN_RANGE",
                 matchedLabel = "${match.name} (${match.address})",
                 rssiDbm = match.rssi,
-                summary = "Guardian tag confirmed in close cabin range (${match.rssi} dBm)."
+                summary = "Guardian tag confirmed in close cabin range (${match.rssi} dBm > -78 dBm)."
             )
         }
     }
@@ -322,7 +346,7 @@ class PotholeZAxisSensorMonitor(
         val now = System.currentTimeMillis()
         if (gForce >= OverBoltDriverSafetyAndCareEngine.POTHOLE_THRESHOLD_G && (now - lastTriggerMs) >= 1500L) {
             lastTriggerMs = now
-            val sev = if (gForce >= 3.2) "SEVERE (>3.2G)" else "MODERATE (2.2-3.2G)"
+            val sev = if (gForce >= 3.5) "SEVERE (>=3.5G)" else "MODERATE (2.2-3.5G)"
             onPotholeDetected(
                 PotholeHitEvent(
                     timestampEpochMs = now,

@@ -16,19 +16,23 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
 *.jks
 *.keystore
+*.b64
+*.base64
 firmware/secrets.h
 .android-preview/
 .aistudio/
 .build-outputs/
 
-# Privacy & PII Shield — NEVER commit AI Studio chat attachments, debug logs, videos, or personal exports
+# Privacy & PII Shield — NEVER commit AI Studio chat attachments, debug logs, seeds, videos, or personal exports
 public/
 public/assets/aistudio/
 OverBolt_Debug_Log*.txt
 OverBolt_ScheduleC_*.xlsx
 OverBolt_FullVault_Backup_*.json
+overbolt_master_seed*.json
 *.overbolt.json
 Timeline*.json
 ai_studio_code*.txt

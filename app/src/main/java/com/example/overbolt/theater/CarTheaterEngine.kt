@@ -40,7 +40,7 @@ import android.widget.LinearLayout
  *    `CarTheaterJsBridge` injects a live Web Audio API pipeline (`DelayNode` + `GainNode`)
  *    and video performance hooks directly into the playing `<video>` element so you can:
  *      - Shift audio sync from -1000 ms to +1000 ms in 25 ms increments
- *      - Boost quiet video audio up to 200%
+ *      - Boost quiet video audio from 100% up to 150%
  *      - Drop rendering load to 480p / 360p Low-Lag or pure Audio-Only mode
  *      - Measure real dropped frames (`getVideoPlaybackQuality()`) and tap 1-Click Auto-Fix!
  */
@@ -170,7 +170,7 @@ object CarTheaterWebViewConfigurator {
 /**
  * Generates JavaScript snippets injected into the active video WebView to control:
  *  - Real-time Audio/Video lip-sync delay via Web Audio API `DelayNode`
- *  - Real-time Audio Volume Boost (50%..200%) via Web Audio API `GainNode`
+ *  - Real-time Audio Volume Boost (100%..150%) via Web Audio API `GainNode`
  *  - Lag-reduction rendering mode (360p/480p downscale CSS + animation stripping + Audio-Only)
  *  - Playback speed, play/pause, seek +/- 10s, and live dropped-frame telemetry polling
  */
@@ -188,7 +188,7 @@ object CarTheaterJsBridge {
     ): String {
         val positiveDelaySec = (audioDelayMs.coerceIn(0, 1500)) / 1000.0
         val negativeAdvanceSec = if (audioDelayMs < 0) (audioDelayMs.coerceIn(-1000, 0)) / 1000.0 else 0.0
-        val gainValue = (audioGainPercent.coerceIn(50, 200)) / 100.0
+        val gainValue = (audioGainPercent.coerceIn(100, 150)) / 100.0
         val isAudioOnly = qualityMode == TheaterQualityMode.AUDIO_ONLY
         val isLowLag = qualityMode == TheaterQualityMode.LOW_LAG_480P ||
             qualityMode == TheaterQualityMode.ULTRA_LOW_360P ||

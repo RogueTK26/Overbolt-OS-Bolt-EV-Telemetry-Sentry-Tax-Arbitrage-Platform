@@ -819,14 +819,14 @@ class BoltObdBleClient(
         }
 
         val versionLabel = (atiReply.ifBlank { atzReply }).replace(">", "").trim().take(36)
-        // Standard 2021 Chevrolet Bolt EV CAN 11-bit 500kbps setup (matches WiCAN / Torque / Car Scanner)
+        // Standard 2021 Chevrolet Bolt EV CAN 11-bit 500kbps setup (exact order per v2.1+ CAN Bible)
         sendAtOrPidCommand("ATE0")   // Echo Off
         sendAtOrPidCommand("ATL0")   // Linefeeds Off
         sendAtOrPidCommand("ATS0")   // Spaces Off
-        sendAtOrPidCommand("ATH0")   // Headers Off (clean 62xxxx / 41xx payload)
-        sendAtOrPidCommand("ATAL")   // Allow Long (>7 byte) ISO-TP messages
-        sendAtOrPidCommand("ATSP6")  // ISO 15765-4 CAN 11-bit 500 kbaud (2021 Bolt EV HS-CAN)
+        sendAtOrPidCommand("ATH1")   // Headers On (11-bit CAN IDs like 7EC/7E9/641 prevent cross-ECU collisions)
+        sendAtOrPidCommand("ATSP6")  // ISO 15765-4 CAN 11-bit 500 kbaud (2021 Bolt EV HS-CAN — NEVER ATSP7)
         sendAtOrPidCommand("ATST96") // 600ms ECU timeout (prevents premature NO DATA on BECM wake)
+        sendAtOrPidCommand("ATAL")   // Allow Long (>7 byte) ISO-TP messages
         sendAtOrPidCommand("ATCAF1") // CAN Auto Formatting ON
         sendAtOrPidCommand("ATCFC1") // CAN Flow Control ON (for multi-frame ISO-TP replies!)
 
@@ -835,7 +835,7 @@ class BoltObdBleClient(
             elmVersionString = versionLabel,
             statusDetail = "Live 2021 Bolt CAN Bus ($versionLabel)"
         )
-        OverBoltDebugLogger.logObd("ELM_READY", "Initialized 2021 Bolt EV CAN (ATSP6/ATST96) on $versionLabel")
+        OverBoltDebugLogger.logObd("ELM_READY", "Initialized 2021 Bolt EV CAN (ATH1/ATSP6/ATST96) on $versionLabel")
 
         var cycleCount = 0
         var parkedLowVoltTicks = 0
@@ -1025,16 +1025,35 @@ class BoltObdBleClient(
                     }
                 }
                 if (cycleCount % 30 == 0) {
-                    val acRaw = sendAtOrPidCommand(BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_AC)
-                    val dcfcRaw = sendAtOrPidCommand(BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_DCFC)
-                    val dischRaw = sendAtOrPidCommand(BoltObdPidDictionary.PID_LIFETIME_KWH_DISCHARGED)
-                    val regRaw = sendAtOrPidCommand(BoltObdPidDictionary.PID_LIFETIME_KWH_REGEN)
-                    lifetimeAc = BoltObdPidDictionary.decodeLifetimeKwh(BoltObdPidDictionary.parseMode22Payload(acRaw, BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_AC))
-                    lifetimeDcfc = BoltObdPidDictionary.decodeLifetimeKwh(BoltObdPidDictionary.parseMode22Payload(dcfcRaw, BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_DCFC))
-                    lifetimeDisch = BoltObdPidDictionary.decodeLifetimeKwh(BoltObdPidDictionary.parseMode22Payload(dischRaw, BoltObdPidDictionary.PID_LIFETIME_KWH_DISCHARGED))
-                    lifetimeRegen = BoltObdPidDictionary.decodeLifetimeKwh(BoltObdPidDictionary.parseMode22Payload(regRaw, BoltObdPidDictionary.PID_LIFETIME_KWH_REGEN))
+                    suspend fun queryLifetime(primaryPid: String, altPid: String): Double? {
+                        val pRaw = sendAtOrPidCommand(primaryPid)
+                        val pVal = BoltObdPidDictionary.decodeLifetimeKwhMilli(
+                            BoltObdPidDictionary.parseMode22Payload(pRaw, primaryPid)
+                        )
+                        if (pVal != null) return pVal
+                        val aRaw = sendAtOrPidCommand(altPid)
+                        return BoltObdPidDictionary.decodeLifetimeKwh(
+                            BoltObdPidDictionary.parseMode22Payload(aRaw, altPid)
+                        )
+                    }
+                    lifetimeAc = queryLifetime(
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_AC,
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_AC_ALT
+                    )
+                    lifetimeDcfc = queryLifetime(
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_DCFC,
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_CHARGED_DCFC_ALT
+                    )
+                    lifetimeDisch = queryLifetime(
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_DISCHARGED,
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_DISCHARGED_ALT
+                    )
+                    lifetimeRegen = queryLifetime(
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_REGEN,
+                        BoltObdPidDictionary.PID_LIFETIME_KWH_REGEN_ALT
+                    )
                     if (cycleCount == 0) {
-                        appendObdTrace("7E4 life: AC='${acRaw.cleanShort()}' DCFC='${dcfcRaw.cleanShort()}' REG='${regRaw.cleanShort()}'")
+                        appendObdTrace("7E4 life: AC=${lifetimeAc ?: "n/a"} DCFC=${lifetimeDcfc ?: "n/a"} REG=${lifetimeRegen ?: "n/a"}")
                     }
                 }
 
@@ -1575,6 +1594,7 @@ class BoltObdBleClient(
                 val maxV = baseCells.maxOrNull() ?: 3.85
                 val deltaMv = (maxV - minV) * 1000.0
                 val weakIdx = (baseCells.indexOf(minV) + 1).coerceIn(1, 96)
+                val simPackKwh = BoltObdPidDictionary.calculateTotalUsablePackKwh(183.4)
 
                 _telemetry.value = BoltLiveTelemetry(
                     connectionState = ObdConnectionState.BENCH_SAFETY_SIMULATION,
@@ -1596,8 +1616,8 @@ class BoltObdBleClient(
                     displayedSocPercent = soc,
                     rawHdSocPercent = soc,
                     measuredCapacityAh = 183.4,
-                    totalUsablePackKwh = 65.14,
-                    remainingKwh = BoltObdPidDictionary.calculateRemainingKwh(soc, 65.14),
+                    totalUsablePackKwh = simPackKwh,
+                    remainingKwh = BoltObdPidDictionary.calculateRemainingKwh(soc, simPackKwh),
                     packVoltage = packVolts,
                     packCurrentAmps = amps,
                     packTempFahrenheit = if (scenario == "DCFC_STEP_DOWN") 74.0 else 58.0,

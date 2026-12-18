@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.example.overbolt.data.local.BatteryHealth96CellEntity
+import com.example.overbolt.data.local.OverBoltDatabase
 import com.example.overbolt.data.repository.OverBoltBackupSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -140,7 +141,32 @@ class OverBoltExporterAndDiagnostics(private val context: Context) {
                 writeZipEntry(zip, "xl/worksheets/sheet6.xml", buildCustodyEvidenceSheetXml(snapshot))
             }
 
-            "Exported 6-tab OverBolt OS v2.0 workbook (${snapshot.trips.size} trips, ${snapshot.chargeSessions.size} charges, ${snapshot.shiftAudits.size} shifts, ${snapshot.custodyDays.size} custody days)."
+            "Exported 6-tab OverBolt OS workbook (${snapshot.trips.size} trips, ${snapshot.chargeSessions.size} charges, ${snapshot.shiftAudits.size} shifts, ${snapshot.custodyDays.size} custody days)."
+        }
+    }
+
+    /**
+     * Absorbed MileAudit Pro §3.2:
+     * Executes `PRAGMA wal_checkpoint(TRUNCATE)` on the active Room SQLite connection before
+     * streaming `overbolt_os.db` to a user-selected Storage Access Framework URI.
+     */
+    suspend fun exportSqliteDatabaseBackup(
+        uri: Uri,
+        database: OverBoltDatabase
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            database.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                if (cursor.moveToFirst()) {
+                    // Consume checkpoint cursor so SQLite completes WAL truncation cleanly
+                    cursor.getInt(0)
+                }
+            }
+            val dbFile = context.getDatabasePath("overbolt_os.db")
+            require(dbFile.exists()) { "SQLite vault file overbolt_os.db not found yet." }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                dbFile.inputStream().use { input -> input.copyTo(out) }
+            } ?: error("Could not open SQLite .db destination stream.")
+            "Exported WAL-checkpointed SQLite vault (${dbFile.length() / 1024} KB)."
         }
     }
 
@@ -580,17 +606,7 @@ class OverBoltExporterAndDiagnostics(private val context: Context) {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>"""
 
-    private fun workbookXml() = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets>
-    <sheet name="1_IRS_Schedule_C_Trips" sheetId="1" r:id="rId1"/>
-    <sheet name="2_Charging_FIFO_Ledger" sheetId="2" r:id="rId2"/>
-    <sheet name="3_Battery_96Cell_SOH" sheetId="3" r:id="rId3"/>
-    <sheet name="4_Odometer_23k_Vault" sheetId="4" r:id="rId4"/>
-    <sheet name="5_FLSA_Shift_Audits" sheetId="5" r:id="rId5"/>
-    <sheet name="6_Custody_Evidence_Vault" sheetId="6" r:id="rId6"/>
-  </sheets>
-</workbook>"""
+    internal fun workbookXml(): String = buildWorkbookXml()
 
     private fun workbookRelsXml() = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -601,4 +617,28 @@ class OverBoltExporterAndDiagnostics(private val context: Context) {
   <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet5.xml"/>
   <Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet6.xml"/>
 </Relationships>"""
+
+    companion object {
+        val XLSX_SHEET_NAMES = listOf(
+            "Trips",
+            "Charging",
+            "BatteryHealth",
+            "OdometerVault",
+            "FLSA ShiftAudit",
+            "CustodyEvidence"
+        )
+
+        fun buildWorkbookXml(): String = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("\n")
+            append("""<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">""")
+            append("\n  <sheets>\n")
+            XLSX_SHEET_NAMES.forEachIndexed { idx, name ->
+                val id = idx + 1
+                append("""    <sheet name="$name" sheetId="$id" r:id="rId$id"/>""")
+                append("\n")
+            }
+            append("  </sheets>\n</workbook>")
+        }
+    }
 }

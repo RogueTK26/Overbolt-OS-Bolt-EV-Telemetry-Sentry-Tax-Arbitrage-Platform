@@ -3,25 +3,24 @@
  * OVERBOLT OS — LILYGO T-SIM7670G-S3-STANDARD IN-CAR SENTRY & ZERO-POWER FOB BRIDGE (v2.0)
  * =========================================================================================
  *
- * LOCKED-IN HARDWARE TARGET:
- *   - Board:        LILYGO T-SIM7670G-S3-Standard (ESP32-S3 Dual-Core 240MHz, 8MB PSRAM,
- *                   SIM7670G LTE Cat-1 + GNSS)
+ * LOCKED-IN HARDWARE TARGET (DEFAULT = H802):
+ *   - Board:        LILYGO T-SIM7670G-S3-Standard (H802, ESP32-S3-WROOM-1 N16R2:
+ *                   16 MB Quad-SPI Flash + 2 MB Quad-SPI PSRAM, SIM7670G LTE Cat-1 + GNSS)
+ *   - Power Path:   TPS63020 Buck-Boost (GPIO 42 HIGH) + 18650 Bat ADC (GPIO 8);
+ *                   OVERBOLT_HAS_AXP2101_PMU = 0 on H802 (legacy T-SIM7080G = 1).
  *   - Backup Cell:  Molicel INR-18650-P30B (3000mAh, 30A, 17mOhm high-drain automotive cell)
- *                   AXP2101 PMU Guard: Pause charging outside 2.0C..55.0C, target cap 4.05V.
- *   - Cellular SIM: 1NCE IoT Lifetime Flat SIM (APN: iot.1nce.net) for LTE fallback.
- *   - Optocouplers: AOICRIE / WCDZSU 4-Channel PC817 Board (HY-M154) isolating a spare
- *                   315MHz HYQ4AA 2021 Chevrolet Bolt EV key fob:
- *                     CH1 (GPIO 4) = Spare Fob 3.3V Power Rail (DEFAULT LOW = 0.0V DEAD!)
- *                     CH2 (GPIO 5) = LOCK button pad
- *                     CH3 (GPIO 6) = REMOTE START circular arrow pad
- *                     CH4 (GPIO 7) = UNLOCK button pad
- *                   Plus GPIO 15 = IIWEY N5 4-Channel Wi-Fi wake optocoupler.
+ *   - Cellular SIM: 1NCE IoT Lifetime Flat SIM (APN: iot.1nce.net) for LTE Cat-1 fallback.
+ *   - Fob Isolation: HY-M154 4-Ch PC817 Board (ALL 4 jumpers REMOVED) + Direct GPIO 15 Fob Power:
+ *                     CH1 (GPIO 15) = DIRECT to HYQ4AA (+) pad (0.0V IDLE, bypasses 3k resistor!)
+ *                     CH2 (GPIO 16) = LOCK button pad
+ *                     CH3 (GPIO 35) = REMOTE START circular arrow pad (safe on QSPI N16R2)
+ *                     CH4 (GPIO 36) = UNLOCK button pad (safe on QSPI N16R2)
+ *                   Plus GPIO 38 = IIWEY N5 4-Channel Wi-Fi wake optocoupler.
  *
  * CRITICAL HY-M154 ELECTRICAL SAFETY RULE (READ BEFORE SOLDERING!):
- *   1. REMOVE all 4 red ground-link jumper caps on the HY-M154 board to keep the fob floating.
- *   2. BYPASS the "302" (3.0 kOhm) surface-mount output resistor on CH1 (FOB_3V3_POWER) — OR
- *      drive the fob's +3.3V rail directly through a low-RDS(on) P-MOSFET / GPIO with a 10uF
- *      decoupling capacitor — so the fob's 15-25 mA 315MHz RF transmitter never browns out!
+ *   1. REMOVE all 4 ground-link jumper caps on the HY-M154 board to keep the fob floating.
+ *   2. Drive the fob's +3.3V rail directly via GPIO 15 (with a 10uF decoupling capacitor,
+ *      bypassing any 3.0 kOhm opto output resistor) so the 15-25 mA 315MHz TX never browns out!
  *   3. HARDWARE WATCHDOG CAP: CH1 (FOB_3V3_POWER) is capped at 4.5s max during Remote Start
  *      (and 25s max during authenticated Lost-Key Loaner Mode) and immediately cuts to 0.0V.
  */
@@ -40,34 +39,93 @@
 #endif
 
 // =========================================================================================
-// LILYGO T-SIM7670G-S3-STANDARD INTERNAL LTE MODEM PINS (RESERVED — DO NOT REUSE!)
+// BOARD TARGET SELECTION (DEFAULT: VERIFIED LILYGO T-SIM7670G-S3-STANDARD / H802)
+// Uncomment OVERBOLT_BOARD_LEGACY_NONSTANDARD only for older non-H802 custom/T-SIM7080G rigs.
 // =========================================================================================
-const int MODEM_TX_PIN                  = 11;
-const int MODEM_RX_PIN                  = 10;
-const int MODEM_PWRKEY_PIN              = 18;
-const int MODEM_DTR_PIN                 = 9;
-const int MODEM_RI_PIN                  = 3;
-const int MODEM_RESET_PIN               = 17;
+#define OVERBOLT_BOARD_TSIM7670G_S3_H802
+// #define OVERBOLT_BOARD_LEGACY_NONSTANDARD
+
+#if defined(OVERBOLT_BOARD_TSIM7670G_S3_H802)
+  // ---------------------------------------------------------------------------------------
+  // LILYGO T-SIM7670G-S3-STANDARD (H802, N16R2: 16MB QSPI Flash, 2MB QSPI PSRAM)
+  // INTERNAL LTE CAT-1 MODEM & POWER PINS (STRICTLY RESERVED — NEVER REUSE!)
+  // Also reserved onboard: SD SPI (CS=10, MOSI/CLK/MISO), I2C (SDA/SCL).
+  // ---------------------------------------------------------------------------------------
+  constexpr int MODEM_TX_PIN            = 4;   // ESP32 TX -> SIM7670G RX
+  constexpr int MODEM_RX_PIN            = 5;   // ESP32 RX <- SIM7670G TX
+  constexpr int MODEM_RI_PIN            = 6;   // Modem Ring Indicator
+  constexpr int MODEM_DTR_PIN           = 7;   // Modem DTR (drive LOW to wake)
+  constexpr int BOARD_BAT_ADC_PIN       = 8;   // 18650 Battery Voltage ADC
+  constexpr int MODEM_POWER_SAVE_PIN    = 42;  // TPS63020 PS pin: MUST be HIGH for full LTE burst power!
+  constexpr int MODEM_PWRKEY_PIN        = 46;  // Modem PWRKEY (requires >= 1000ms HIGH pulse)
+  constexpr int MODEM_RESET_PIN         = -1;  // Not wired separately on H802 Standard
+
+  // ---------------------------------------------------------------------------------------
+  // DIRECT RF-SAFE FOB POWER + 4-CH PC817 OPTOCOUPLER (ALL 4 YELLOW JUMPERS REMOVED!)
+  // Uses free unused-camera GPIOs (safe on QSPI PSRAM N16R2 when no camera is connected).
+  // ---------------------------------------------------------------------------------------
+  constexpr int PIN_OPTO_CH1_FOB_POWER  = 15;  // RED: DIRECT to HYQ4AA (+) pad (bypasses 3k resistor!)
+  constexpr int PIN_OPTO_CH2_FOB_LOCK   = 16;  // YELLOW: IN2 -> V2/G -> LOCK pads
+  constexpr int PIN_OPTO_CH3_FOB_START  = 35;  // GREEN:  IN3 -> V3/G -> REMOTE START pads
+  constexpr int PIN_OPTO_CH4_FOB_UNLOCK = 36;  // BLUE:   IN4 -> V4/G -> UNLOCK pads
+
+  // IIWEY N5 Wi-Fi wake optocoupler (free camera Y7 pin; verify 2.54mm header breakout on your PCB;
+  // alternate free non-strapping camera pins if not on side header: GPIO 21, 37, 39, 40, 47)
+  constexpr int PIN_IIWEY_WIFI_OPTO     = 38;
+
+  // H802 uses TPS63020 + ADC rather than an I2C AXP2101 PMU
+  #define OVERBOLT_HAS_AXP2101_PMU      0
+  #define OVERBOLT_MODEM_IS_LTE_CAT1    1
+
+#elif defined(OVERBOLT_BOARD_LEGACY_NONSTANDARD)
+  // Legacy / Non-Standard Pin Map (preserved for backward compatibility only)
+  constexpr int MODEM_TX_PIN            = 11;
+  constexpr int MODEM_RX_PIN            = 10;
+  constexpr int MODEM_PWRKEY_PIN        = 18;
+  constexpr int MODEM_DTR_PIN           = 9;
+  constexpr int MODEM_RI_PIN            = 3;
+  constexpr int MODEM_RESET_PIN         = 17;
+  constexpr int BOARD_BAT_ADC_PIN       = -1;
+  constexpr int MODEM_POWER_SAVE_PIN    = -1;
+
+  constexpr int PIN_OPTO_CH1_FOB_POWER  = 4;
+  constexpr int PIN_OPTO_CH2_FOB_LOCK   = 5;
+  constexpr int PIN_OPTO_CH3_FOB_START  = 6;
+  constexpr int PIN_OPTO_CH4_FOB_UNLOCK = 7;
+  constexpr int PIN_IIWEY_WIFI_OPTO     = 15;
+
+  #define OVERBOLT_HAS_AXP2101_PMU      1
+  #define OVERBOLT_MODEM_IS_LTE_CAT1    0
+#else
+  #error "Select a valid OverBolt board target macro!"
+#endif
 
 // =========================================================================================
-// 4-CHANNEL PC817 OPTOCOUPLER BOARD (HY-M154) & IIWEY WAKE PINS (SAFE FREE GPIOS)
+// SAFETY WATCHDOGS, BATTERY GUARD & TIMING CONSTANTS (VERIFIED)
 // =========================================================================================
-const int PIN_OPTO_CH1_FOB_POWER        = 4;  // CH1: Spare Bolt fob 3.3V power rail (DEFAULT LOW = 0.0V)
-const int PIN_OPTO_CH2_FOB_LOCK         = 5;  // CH2: Spare Bolt fob LOCK button pad
-const int PIN_OPTO_CH3_FOB_START        = 6;  // CH3: Spare Bolt fob REMOTE START button pad
-const int PIN_OPTO_CH4_FOB_UNLOCK       = 7;  // CH4: Spare Bolt fob UNLOCK button pad
-const int PIN_IIWEY_WIFI_OPTO           = 15; // Optocoupler pulsing IIWEY N5 Wi-Fi button
+constexpr float MIN_SAFE_12V_VOLTS          = 11.85f; // Allow 12V Auto-Rescue remote-start down to 11.85V
+constexpr float MOLICEL_MIN_CHARGE_TEMP_C   = 2.0f;   // Pause charging / shed load below +2C
+constexpr float MOLICEL_MAX_CHARGE_TEMP_C   = 55.0f;  // Pause charging / shed load above 55C
+constexpr float MOLICEL_TARGET_MAX_VOLTS    = 4.05f;  // 85% target ceiling (PMU-enforced where AXP2101 exists)
 
-// =========================================================================================
-// SAFETY WATCHDOGS, MOLICEL P30B PMU GUARD & 12V AUTO-RESCUE THRESHOLDS
-// =========================================================================================
-const float MIN_SAFE_12V_VOLTS          = 11.85f; // Allow 12V Auto-Rescue remote-start down to 11.85V
-const float MOLICEL_MIN_CHARGE_TEMP_C   = 2.0f;   // Pause Li-Ion charging below +2C (prevent lithium plating)
-const float MOLICEL_MAX_CHARGE_TEMP_C   = 55.0f;  // Pause Li-Ion charging above 55C cabin heat
-const float MOLICEL_TARGET_MAX_VOLTS    = 4.05f;  // 85% ceiling for multi-year automotive cycle life
-const unsigned long FOB_MAX_POWER_MS    = 4500UL; // Strict 4.5s CH1 watchdog cap for standard commands
-const unsigned long LOANER_WINDOW_MS    = 25000UL;// Authenticated Lost-Key Loaner temporary start window
-const unsigned long BLIZZARD_GAP_MS     = 19UL * 60UL * 1000UL; // 19 min between 2 consecutive 20m cycles
+constexpr unsigned long FOB_BOOT_DELAY_MS   = 300UL;  // Fob power-rail stabilization
+constexpr unsigned long FOB_LOCK_PULSE_MS   = 250UL;  // LOCK pulse
+constexpr unsigned long FOB_LOCK_GAP_MS     = 250UL;  // Pause between LOCK and START
+constexpr unsigned long FOB_START_HOLD_MS   = 3500UL; // REMOTE START hold (total = 4,300ms < 4,500ms cap)
+constexpr unsigned long FOB_MAX_POWER_MS    = 4500UL; // Tier-1 hard watchdog cap for standard RF commands
+constexpr unsigned long LOANER_WINDOW_MS    = 25000UL;// Tier-2 non-blocking Lost-Key Loaner window (loop())
+constexpr unsigned long IIWEY_WAKE_PULSE_MS = 2500UL; // /api/iiwey-wake & /api/sentry-snapshot pulse
+constexpr unsigned long BLIZZARD_GAP_MS     = 19UL * 60UL * 1000UL; // 19 min between 2x 20-min defrost cycles
+
+// Compile-time guard: ensure Remote Start timing can NEVER exceed FOB_MAX_POWER_MS
+static_assert(
+  (FOB_BOOT_DELAY_MS + FOB_LOCK_PULSE_MS + FOB_LOCK_GAP_MS + FOB_START_HOLD_MS) < FOB_MAX_POWER_MS,
+  "Remote Start total duration must stay strictly below FOB_MAX_POWER_MS!"
+);
+static_assert(
+  LOANER_WINDOW_MS <= 30000UL,
+  "Lost-Key Loaner window must remain strictly bounded <= 30000ms!"
+);
 
 WebServer server(80);
 float lastMeasured12vVolts              = 12.65f;
@@ -135,13 +193,40 @@ void energizeFobRailWithWatchdog(unsigned long maxMs) {
   digitalWrite(PIN_OPTO_CH1_FOB_POWER, HIGH);
 }
 
+constexpr float H802_SW_LOW_VOLT_SHED_V = 3.30f; // Software load-shedding floor when OVERBOLT_HAS_AXP2101_PMU == 0
+bool h802LowVoltageShedActive = false;
+
+/**
+ * Samples the H802 18650 backup cell via BOARD_BAT_ADC_PIN (GPIO 8) and applies software
+ * low-voltage load-shedding when no hardware AXP2101 PMU is present.
+ */
+void sampleH802BatteryState() {
+#if OVERBOLT_HAS_AXP2101_PMU == 0
+  if (BOARD_BAT_ADC_PIN >= 0) {
+    uint32_t mv = analogReadMilliVolts(BOARD_BAT_ADC_PIN);
+    // H802 uses a 100k/100k resistive divider on GPIO 8 (2.0x factor).
+    float measuredV = (mv * 2.0f) / 1000.0f;
+    if (measuredV >= 2.2f && measuredV <= 4.5f) {
+      lastMolicelVolts = measuredV;
+      h802LowVoltageShedActive = (measuredV < H802_SW_LOW_VOLT_SHED_V);
+    }
+  }
+#endif
+}
+
 /**
  * Evaluates whether the Molicel INR-18650-P30B backup cell is inside safe automotive charging bounds.
+ * Hardware PMU temp/voltage cutoffs apply only when OVERBOLT_HAS_AXP2101_PMU == 1; H802 uses
+ * TPS63020 + GPIO 8 ADC software load-shedding.
  */
 bool isMolicelChargeSafe() {
+#if OVERBOLT_HAS_AXP2101_PMU == 1
   return (lastCellTempC >= MOLICEL_MIN_CHARGE_TEMP_C) &&
          (lastCellTempC <= MOLICEL_MAX_CHARGE_TEMP_C) &&
          (lastMolicelVolts < MOLICEL_TARGET_MAX_VOLTS);
+#else
+  return !h802LowVoltageShedActive && (lastMolicelVolts < MOLICEL_TARGET_MAX_VOLTS);
+#endif
 }
 
 // =========================================================================================
@@ -178,6 +263,55 @@ void triggerBoltUnlock() {
 }
 
 /**
+ * BOOT-SAFE OUTPUT INIT (CALL AS THE VERY FIRST LINES OF setup())
+ */
+void initSafeOutputsFirst() {
+  pinMode(PIN_OPTO_CH1_FOB_POWER, OUTPUT);
+  pinMode(PIN_OPTO_CH2_FOB_LOCK, OUTPUT);
+  pinMode(PIN_OPTO_CH3_FOB_START, OUTPUT);
+  pinMode(PIN_OPTO_CH4_FOB_UNLOCK, OUTPUT);
+  pinMode(PIN_IIWEY_WIFI_OPTO, OUTPUT);
+
+  digitalWrite(PIN_OPTO_CH1_FOB_POWER, LOW); // 0.0V Idle Hard Lockout immediately on boot
+  digitalWrite(PIN_OPTO_CH2_FOB_LOCK, LOW);
+  digitalWrite(PIN_OPTO_CH3_FOB_START, LOW);
+  digitalWrite(PIN_OPTO_CH4_FOB_UNLOCK, LOW);
+  digitalWrite(PIN_IIWEY_WIFI_OPTO, LOW);
+}
+
+/**
+ * H802 SIM7670G POWER-UP & ACTIVE GNSS SEQUENCE
+ * Enables TPS63020 full-power rail (GPIO 42 HIGH), wakes DTR (GPIO 7 LOW),
+ * and delivers a >= 1000ms PWRKEY pulse on GPIO 46.
+ */
+void powerUpSim7670gModem() {
+  if (MODEM_POWER_SAVE_PIN >= 0) {
+    pinMode(MODEM_POWER_SAVE_PIN, OUTPUT);
+    digitalWrite(MODEM_POWER_SAVE_PIN, HIGH); // TPS63020 max output mode (prevents LTE TX brownout resets!)
+  }
+  if (MODEM_DTR_PIN >= 0) {
+    pinMode(MODEM_DTR_PIN, OUTPUT);
+    digitalWrite(MODEM_DTR_PIN, LOW);         // Keep modem awake
+  }
+  if (MODEM_PWRKEY_PIN >= 0) {
+    pinMode(MODEM_PWRKEY_PIN, OUTPUT);
+    digitalWrite(MODEM_PWRKEY_PIN, LOW);
+    delay(100);
+    digitalWrite(MODEM_PWRKEY_PIN, HIGH);
+    delay(1100);                              // CRITICAL: SIM7670G needs >= 1000ms pulse (100ms fails!)
+    digitalWrite(MODEM_PWRKEY_PIN, LOW);
+  }
+  delay(5000);                                // Allow SIM7670G 5-10s to complete boot before AT probing
+  // After Serial1 responds to "AT", enable active GNSS antenna power:
+  // Serial1.println("AT+CGDRT=1,1"); delay(100);
+  // Serial1.println("AT+CGSETV=1,1");
+}
+
+void initModemPowerH802() {
+  powerUpSim7670gModem();
+}
+
+/**
  * Triggers 2021 Bolt EV Remote Climate Start strictly within the 4.5s CH1 hardware watchdog cap:
  *   300ms boot + 250ms LOCK + 250ms pause + 3500ms REMOTE START = 4,300ms (< 4,500ms cap!)
  */
@@ -189,17 +323,17 @@ void triggerBoltRemoteClimateStart() {
   }
   Serial.println("[OverBolt T-SIM7670G] CH1 3.3V -> LOCK -> 3.5s REMOTE START -> Cut 0.0V (<=4.5s cap)");
   energizeFobRailWithWatchdog(FOB_MAX_POWER_MS);
-  delay(300); // Allow HYQ4AA fob MCU to boot cleanly
+  delay(FOB_BOOT_DELAY_MS); // Allow HYQ4AA fob MCU to boot cleanly
 
-  // Step 1: Press LOCK (CH2) for 250ms
+  // Step 1: Press LOCK (CH2)
   digitalWrite(PIN_OPTO_CH2_FOB_LOCK, HIGH);
-  delay(250);
+  delay(FOB_LOCK_PULSE_MS);
   digitalWrite(PIN_OPTO_CH2_FOB_LOCK, LOW);
-  delay(250);
+  delay(FOB_LOCK_GAP_MS);
 
-  // Step 2: Hold REMOTE START circular arrow (CH3) for 3.5 seconds (within 4.5s CH1 cap)
+  // Step 2: Hold REMOTE START circular arrow (CH3) strictly within FOB_MAX_POWER_MS cap
   digitalWrite(PIN_OPTO_CH3_FOB_START, HIGH);
-  delay(3500);
+  delay(FOB_START_HOLD_MS);
   digitalWrite(PIN_OPTO_CH3_FOB_START, LOW);
 
   // Step 3: Immediately cut spare fob power rail (CH1) back to 0.0V (electrically dead!)
@@ -229,14 +363,16 @@ void triggerLostKeyLoanerWindow() {
 // 2. WAKE IIWEY N5 5GHz WI-FI HOTSPOT VIA OPTOCOUPLER BUTTON PULSE
 // =========================================================================================
 void pulseIiweyWifiWakeButton() {
-  Serial.println("[OverBolt T-SIM7670G] Holding IIWEY N5 Wi-Fi toggle button (GPIO 15) for 2.5s...");
+  Serial.print("[OverBolt T-SIM7670G] Holding IIWEY N5 Wi-Fi toggle button (GPIO ");
+  Serial.print(PIN_IIWEY_WIFI_OPTO);
+  Serial.println(") for 2.5s...");
   digitalWrite(PIN_IIWEY_WIFI_OPTO, HIGH);
-  delay(2500);
+  delay(IIWEY_WAKE_PULSE_MS);
   digitalWrite(PIN_IIWEY_WIFI_OPTO, LOW);
 }
 
 // =========================================================================================
-// 3. HTTP REST ENDPOINTS CALLED BY OVERBOLT OS ON YOUR ONEPLUS 13 / SPARE NODE
+// 3. HTTP REST ENDPOINTS CALLED BY OVERBOLT OS ON YOUR PHONE / SPARE NODE
 // =========================================================================================
 void setupRestEndpoints() {
   const char* headerKeys[] = { "X-OverBolt-Token" };
@@ -244,11 +380,18 @@ void setupRestEndpoints() {
 
   server.on("/api/status", HTTP_GET, []() {
     String json = "{";
-    json += "\"board\":\"LILYGO_T_SIM7670G_S3_STANDARD\",";
-    json += "\"optoBoard\":\"HY_M154_4CH_PC817_NO_CAPS_CH1_BYPASS\",";
+#if defined(OVERBOLT_BOARD_TSIM7670G_S3_H802)
+    json += "\"board\":\"LILYGO_T_SIM7670G_S3_STANDARD_H802\",";
+#else
+    json += "\"board\":\"OVERBOLT_LEGACY_NONSTANDARD\",";
+#endif
+    json += "\"hasAxp2101Pmu\":" + String(OVERBOLT_HAS_AXP2101_PMU ? "true" : "false") + ",";
+    json += "\"batteryMonitorMode\":\"" + String(OVERBOLT_HAS_AXP2101_PMU ? "AXP2101_HW_PMU" : "H802_ADC_TPS63020_SW_GUARD") + "\",";
+    json += "\"optoBoard\":\"HY_M154_PC817_NO_JUMPERS_DIRECT_GPIO15_PWR\",";
     json += "\"backupCell\":\"MOLICEL_INR_18650_P30B\",";
     json += "\"aux12v\":" + String(lastMeasured12vVolts, 2) + ",";
     json += "\"molicelVolts\":" + String(lastMolicelVolts, 2) + ",";
+    json += "\"h802LowVoltShed\":" + String(h802LowVoltageShedActive ? "true" : "false") + ",";
     json += "\"molicelTempC\":" + String(lastCellTempC, 1) + ",";
     json += "\"molicelChargeAllowed\":" + String(isMolicelChargeSafe() ? "true" : "false") + ",";
     json += "\"sentryArmed\":" + String(sentryArmed ? "true" : "false") + ",";
@@ -358,24 +501,22 @@ bool connectPreferredWifi(const char* ssid, const char* pass, int timeoutMs) {
 }
 
 void setup() {
+  // Always ground fob & optocoupler GPIOs to 0.0V DEAD on millisecond zero before Serial/Modem!
+  initSafeOutputsFirst();
+  cutAllFobChannelsToZero();
+
   Serial.begin(115200);
 
-  pinMode(PIN_OPTO_CH1_FOB_POWER, OUTPUT);
-  pinMode(PIN_OPTO_CH2_FOB_LOCK, OUTPUT);
-  pinMode(PIN_OPTO_CH3_FOB_START, OUTPUT);
-  pinMode(PIN_OPTO_CH4_FOB_UNLOCK, OUTPUT);
-  pinMode(PIN_IIWEY_WIFI_OPTO, OUTPUT);
-
-  // Default spare key fob strictly to 0.0V DEAD immediately on boot
-  cutAllFobChannelsToZero();
-  digitalWrite(PIN_IIWEY_WIFI_OPTO, LOW);
-
-  // Reserve SIM7670G-S3 modem UART/control pins cleanly
-  pinMode(MODEM_PWRKEY_PIN, OUTPUT);
-  pinMode(MODEM_DTR_PIN, OUTPUT);
-  pinMode(MODEM_RESET_PIN, OUTPUT);
+  // Reserve SIM7670G-S3 H802 modem UART/control pins cleanly & enable TPS63020 rail
+  if (MODEM_RESET_PIN >= 0) {
+    pinMode(MODEM_RESET_PIN, OUTPUT);
+  }
+  if (BOARD_BAT_ADC_PIN >= 0) {
+    pinMode(BOARD_BAT_ADC_PIN, INPUT);
+  }
   pinMode(MODEM_RI_PIN, INPUT);
   Serial1.begin(115200, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
+  initModemPowerH802();
 
   WiFi.mode(WIFI_STA);
   bool wifiUp = connectPreferredWifi(HOME_WIFI_SSID, HOME_WIFI_PASS, 8000) ||
@@ -397,7 +538,14 @@ void loop() {
     cutAllFobChannelsToZero();
   }
 
-  // 2. Non-blocking 2-Cycle Blizzard Defrost second trigger
+  // 2. Sample H802 18650 backup battery ADC periodically for software voltage load-shedding
+  static unsigned long lastAdcSampleMs = 0UL;
+  if (millis() - lastAdcSampleMs >= 10000UL) {
+    lastAdcSampleMs = millis();
+    sampleH802BatteryState();
+  }
+
+  // 3. Non-blocking 2-Cycle Blizzard Defrost second trigger
   if (blizzardCycle2Pending && !fobHardLockout && (long)(millis() - blizzardCycle2AtMs) >= 0) {
     blizzardCycle2Pending = false;
     Serial.println("[OverBolt BLIZZARD] Executing 2-Cycle Defrost Cycle #2 now!");

@@ -73,7 +73,7 @@ import kotlin.math.roundToInt
  *     Custom URL, OR zero-permission Local Video Picker (MP4/MKV on your 512GB OnePlus 13!).
  *   - Live Lag Telemetry: Polls dropped video frames & buffer health every 2 seconds directly
  *     from the HTML5 video player, with a 1-Tap "Auto-Fix Lag" button!
- *   - Real Audio/Video Sync Adjustment (-1000 ms to +1000 ms) + Volume Boost (50%–200%) +
+ *   - Real Audio/Video Sync Adjustment (-1000 ms to +1000 ms) + Volume Boost (100%–150%) +
  *     Quality Downscaler (720p / 480p Low-Lag / 360p Ultra-Low / Audio-Only Zero-Lag Mode) +
  *     Software Projection Layer Toggle (fixes black-screen video over wireless dongles).
  *   - OBD2 Driving Safety Interlock: Automatically switches to Audio-Only when the Bolt shifts
@@ -98,7 +98,7 @@ fun CarTheaterScreen(
     var localVideoUri by remember { mutableStateOf<Uri?>(null) }
 
     var audioDelayMs by remember(settings.theaterAudioDelayMs) { mutableIntStateOf(settings.theaterAudioDelayMs) }
-    var audioGainPct by remember(settings.theaterAudioGainPercent) { mutableIntStateOf(settings.theaterAudioGainPercent) }
+    var audioGainPct by remember(settings.theaterAudioGainPercent) { mutableIntStateOf(settings.theaterAudioGainPercent.coerceIn(100, 150)) }
     var qualityMode by remember(settings.theaterQualityMode) {
         mutableStateOf(TheaterQualityMode.fromKey(settings.theaterQualityMode))
     }
@@ -1273,7 +1273,7 @@ fun CarTheaterScreen(
 
                 HorizontalDivider(color = HairlineSlateBorder)
 
-                // C. WEB AUDIO VOLUME BOOST (50%..200%) & PLAYBACK SPEED
+                // C. WEB AUDIO VOLUME BOOST (100%..150%) & PLAYBACK SPEED
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1286,10 +1286,10 @@ fun CarTheaterScreen(
                     )
                 }
                 Slider(
-                    value = audioGainPct.toFloat(),
-                    onValueChange = { audioGainPct = (it / 10f).roundToInt() * 10 },
-                    onValueChangeFinished = { persistTuning(newGain = audioGainPct) },
-                    valueRange = 50f..200f,
+                    value = audioGainPct.coerceIn(100, 150).toFloat(),
+                    onValueChange = { audioGainPct = ((it / 10f).roundToInt() * 10).coerceIn(100, 150) },
+                    onValueChangeFinished = { persistTuning(newGain = audioGainPct.coerceIn(100, 150)) },
+                    valueRange = 100f..150f,
                     modifier = Modifier.fillMaxWidth().testTag("theater_audio_gain_slider")
                 )
 

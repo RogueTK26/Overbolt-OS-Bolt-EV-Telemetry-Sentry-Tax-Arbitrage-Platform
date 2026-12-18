@@ -129,6 +129,9 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
 
     // --- Reactive Streams from Room & DataStore (initialized BEFORE coordinators/servers!) ---
     val telemetry: StateFlow<BoltLiveTelemetry> = obdClient.telemetry
+    val isDrivingLocked: StateFlow<Boolean> = telemetry
+        .map { it.speedMph > 5.0 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val discoveredBleDevices: StateFlow<List<ScannedBleDevice>> = obdClient.discoveredDevices
 
     val jobs: StateFlow<List<JobEntity>> = repository.activeJobs
@@ -530,8 +533,10 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val s = settings.value
             val t = telemetry.value
-            val currentYear = Calendar.getInstance().get(Calendar.YEAR)
-            val irsRate = repository.getTaxRateForYear(currentYear)
+            val tripStartMs = if (t.activeTripStartEpochMs > 0L) t.activeTripStartEpochMs else System.currentTimeMillis() - 1_200_000L
+            val cal = Calendar.getInstance().apply { timeInMillis = tripStartMs }
+            val tripYear = cal.get(Calendar.YEAR)
+            val irsRate = repository.getApplicableIrsRate(classification, tripStartMs, tripYear)
             val gasPrice = s.manualGasFallbackPrice
             val gasStation = s.manualGasStationName
             val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -556,8 +561,8 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
 
             val trip = TripEntity(
                 jobId = activeJob?.id,
-                taxYear = currentYear,
-                startTimeEpochMs = if (t.activeTripStartEpochMs > 0L) t.activeTripStartEpochMs else System.currentTimeMillis() - 1_200_000L,
+                taxYear = tripYear,
+                startTimeEpochMs = tripStartMs,
                 endTimeEpochMs = System.currentTimeMillis(),
                 startLat = 0.0,
                 startLng = 0.0,
@@ -571,6 +576,9 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 verifiedDistanceMiles = milesDriven,
                 classification = classification,
                 businessPurposeNote = resolvedPurpose,
+                gracePeriodMinutes = s.gracePeriodMinutes,
+                ocrMatchBufferMinutes = s.ocrMatchBufferMinutes,
+                homeOfficeQualified = s.homeOfficeQualified,
                 sourceType = if (t.connectionState.name.contains("CONNECTED")) TripSourceType.LIVE_BOLT_OBD else TripSourceType.MANUAL,
                 verificationStatus = if (startOdo != null && endOdo != null) VerificationStatus.OBD_ODOMETER_LOCKED else VerificationStatus.MANUALLY_VERIFIED,
                 startSocPercent = t.activeTripStartSoc,
@@ -593,7 +601,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 prius50MpgEquivalentCostUsd = summary.prius50MpgGasCostUsd,
                 ice28MpgEquivalentCostUsd = summary.standard28MpgGasCostUsd,
                 irsDeductionValueUsd = summary.irsTaxDeductionUsd,
-                netEvTaxArbitrageProfitUsd = summary.netEvArbitrageProfitUsd
+                netEvTaxArbitrageProfitUsd = summary.netEvTaxArbitrageProfitUsd
             )
 
             val savedId = repository.saveTrip(trip)
@@ -607,9 +615,9 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
 
     fun reclassifyTrip(trip: TripEntity, newClassification: TripClassification) {
         viewModelScope.launch {
-            val irsRate = repository.getTaxRateForYear(trip.taxYear)
+            val irsRate = repository.getApplicableIrsRate(newClassification, trip.startTimeEpochMs, trip.taxYear)
             val miles = trip.verifiedDistanceMiles ?: trip.rawDistanceMiles
-            val irsVal = if (newClassification == TripClassification.BUSINESS) miles * irsRate else 0.0
+            val irsVal = miles * irsRate
             val netArb = irsVal - trip.paidElectricityCostUsd
             repository.updateTrip(
                 trip.copy(
@@ -619,6 +627,41 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 )
             )
             postStatus("Updated trip classification to ${newClassification.name}.")
+        }
+    }
+
+    fun verifyTripRouteDistance(trip: TripEntity) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val pts = repository.getRoutePoints(trip.id)
+                .map { it.latitude to it.longitude }
+                .ifEmpty { listOf(trip.startLat to trip.startLng, trip.endLat to trip.endLng) }
+            val result = externalApis.verifyTripRouteDistanceMiles(
+                points = pts,
+                googleRoadsApiKey = settings.value.googleRoadsApiKey
+            )
+            result.onSuccess { verified ->
+                val irsRate = repository.getApplicableIrsRate(trip.classification, trip.startTimeEpochMs, trip.taxYear)
+                val newIrs = verified.verifiedMiles * irsRate
+                val newArb = newIrs - trip.paidElectricityCostUsd
+                val newStatus = if (verified.providerUsed == "GPS_HAVERSINE") {
+                    VerificationStatus.MANUALLY_VERIFIED
+                } else {
+                    VerificationStatus.ROADS_API_SNAPPED
+                }
+                repository.updateTrip(
+                    trip.copy(
+                        verifiedDistanceMiles = verified.verifiedMiles,
+                        verificationStatus = newStatus,
+                        irsDeductionValueUsd = newIrs,
+                        netEvTaxArbitrageProfitUsd = newArb
+                    )
+                )
+                postStatus("Verified route distance: ${String.format(Locale.US, "%.2f", verified.verifiedMiles)} mi via ${verified.providerUsed} (ephemeral path discarded).")
+            }.onFailure { err ->
+                postStatus("Route verify skipped: ${err.message}")
+            }
+            _isBusy.value = false
         }
     }
 
@@ -856,7 +899,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         val latest = batteryHealthLogs.value.firstOrNull()
         exporter.launchBatteryDiagnosticEmailIntent(
             recipientEmail = s.diagnosticAlertEmail,
-            odometerMiles = if (t.odometerMiles > 0) t.odometerMiles else (latest?.odometerMiles ?: 48_000.0),
+            odometerMiles = if (t.odometerMiles > 0) t.odometerMiles else (latest?.odometerMiles ?: 0.0),
             cellDeltaMv = if (t.cellDeltaMillivolts > 0) t.cellDeltaMillivolts else (latest?.cellDeltaMillivolts ?: 0.0),
             weakestCellIndex = if (t.weakestCellIndex > 0) t.weakestCellIndex else (latest?.weakestCellGroupNumber ?: 1),
             aux12vVolts = if (t.aux12vVolts > 0) t.aux12vVolts else (latest?.aux12vRestingVolts ?: 12.6),
@@ -879,14 +922,45 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
     // =====================================================================================
     // WEATHER FROST PREDICTOR, ABRP WEBHOOK, IIWEY N5 & ESP32-S3 COMMANDS
     // =====================================================================================
-    fun refreshFrostForecast(lat: Double = 39.7392, lon: Double = -104.9903) {
+    fun refreshFrostForecast(lat: Double? = null, lon: Double? = null) {
         viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val resolvedCoords: Pair<Double, Double>? = if (lat != null && lon != null) {
+                lat to lon
+            } else {
+                val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
+                    ctx,
+                    android.Manifest.permission.ACCESS_FINE_LOCATION
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                val hasCoarse = androidx.core.content.ContextCompat.checkSelfPermission(
+                    ctx,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (hasFine || hasCoarse) {
+                    val lm = ctx.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+                    @Suppress("MissingPermission")
+                    val loc = runCatching {
+                        lm?.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
+                            ?: lm?.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER)
+                            ?: lm?.getLastKnownLocation(android.location.LocationManager.PASSIVE_PROVIDER)
+                    }.getOrNull()
+                    loc?.let { it.latitude to it.longitude }
+                } else {
+                    null
+                }
+            }
+
+            if (resolvedCoords == null) {
+                postStatus("Enable Location permission (or obtain a GPS fix) so Open-Meteo can fetch your local frost curve.")
+                return@launch
+            }
+
             _isBusy.value = true
             val s = settings.value
             val t = telemetry.value
             val res = externalApis.fetchFrostAndThawForecast(
-                latitude = lat,
-                longitude = lon,
+                latitude = resolvedCoords.first,
+                longitude = resolvedCoords.second,
                 plannedDepartureHour = s.plannedDepartureHour,
                 plannedDepartureMinute = s.plannedDepartureMinute,
                 currentSocPercent = if (t.displayedSocPercent > 0) t.displayedSocPercent else 65.0,
@@ -1100,6 +1174,24 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             val res = exporter.exportFullJsonBackup(uri, snap)
             _isBusy.value = false
             postStatus(res.getOrElse { "JSON backup failed: ${it.message}" })
+        }
+    }
+
+    fun exportSqliteDbBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = exporter.exportSqliteDatabaseBackup(uri, database)
+            _isBusy.value = false
+            postStatus(res.getOrElse { "SQLite .db export failed: ${it.message}" })
+        }
+    }
+
+    fun exportSqliteDbBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = exporter.exportSqliteDatabaseBackup(uri, database)
+            _isBusy.value = false
+            postStatus(res.getOrElse { "SQLite .db export failed: ${it.message}" })
         }
     }
 

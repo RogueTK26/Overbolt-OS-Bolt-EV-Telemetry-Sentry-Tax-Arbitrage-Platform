@@ -155,9 +155,13 @@ class FifoEnergyAndTaxArbitrageEngine {
         val standard28MpgCostUsd = roundCents((safeMiles / 28.0) * localGasPricePerGallon)
         val netSavingsVsPriusUsd = roundCents(prius50MpgCostUsd - actualPaidCostUsd)
 
-        val irsDeductionUsd = if (classification == TripClassification.BUSINESS) {
-            roundCents(safeMiles * activeIrsRatePerMile)
-        } else 0.0
+        val irsDeductionUsd = when (classification) {
+            TripClassification.BUSINESS,
+            TripClassification.MEDICAL,
+            TripClassification.CHARITY -> roundCents(safeMiles * activeIrsRatePerMile)
+            TripClassification.COMMUTE,
+            TripClassification.PERSONAL -> 0.0
+        }
 
         val netArbitrageProfitUsd = roundCents(irsDeductionUsd - actualPaidCostUsd)
 

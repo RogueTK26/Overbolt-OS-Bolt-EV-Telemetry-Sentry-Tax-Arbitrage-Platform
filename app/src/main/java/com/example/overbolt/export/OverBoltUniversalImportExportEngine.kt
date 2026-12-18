@@ -342,8 +342,8 @@ class OverBoltUniversalImportExportEngine(private val context: Context) {
                     paidCostUsd = obj.optDouble("paidUsd", 0.0),
                     shadowMarketValueUsd = obj.optDouble("shadowValueUsd", 0.0),
                     effectiveCostPerKwhUsd = obj.optDouble("effectiveRate", 0.0),
-                    resultingPoolTotalKwh = obj.optDouble("poolTotalKwh", 45.0),
-                    resultingPoolBlendedRatePerKwh = obj.optDouble("blendedRateAfter", 0.08),
+                    resultingPoolTotalKwh = obj.optDouble("poolTotalKwh", 0.0),
+                    resultingPoolBlendedRatePerKwh = obj.optDouble("blendedRateAfter", 0.0),
                     importSource = obj.optString("source", "BUNDLE_V2_IMPORT")
                 )
             )
@@ -386,20 +386,20 @@ class OverBoltUniversalImportExportEngine(private val context: Context) {
             emptyList()
         }
 
-        // 5. Parse Vehicle Baseline
+        // 5. Parse Vehicle Baseline (supports user's private overbolt_master_seed_v2.json or Schema v2.0.0)
         val baseline = payloadObj.optJSONObject("vehicleBaseline")?.let { b ->
             VehicleBaseline23kEntity(
                 id = 1,
                 capturedDateEpochMs = b.optLong("capturedDateEpochMs", System.currentTimeMillis()),
-                untouchedDashTripMiles = b.optDouble("untouchedTripMiles", 23000.0),
-                untouchedDashEfficiencyMiPerKwh = b.optDouble("untouchedMiPerKwh", 3.9),
-                ecuTotalOdometerMiles = b.optDouble("ecuOdometer", 45000.0),
+                untouchedDashTripMiles = b.optDouble("untouchedTripMiles", 0.0),
+                untouchedDashEfficiencyMiPerKwh = b.optDouble("untouchedMiPerKwh", 0.0),
+                ecuTotalOdometerMiles = b.optDouble("ecuOdometer", 0.0),
                 becmLifetimeKwhChargedAc = b.optDouble("lifetimeAcKwh", 0.0),
                 becmLifetimeKwhChargedDcfc = b.optDouble("lifetimeDcfcKwh", 0.0),
                 becmLifetimeKwhDischarged = b.optDouble("lifetimeDischargedKwh", 0.0),
                 becmLifetimeKwhRegen = b.optDouble("lifetimeRegenKwh", 0.0),
-                initialMeasuredCapacityAh = b.optDouble("initialCapacityAh", 175.0),
-                initialMeasuredPackKwh = b.optDouble("initialPackKwh", 61.5)
+                initialMeasuredCapacityAh = b.optDouble("initialCapacityAh", 0.0),
+                initialMeasuredPackKwh = b.optDouble("initialPackKwh", 0.0)
             )
         }
 

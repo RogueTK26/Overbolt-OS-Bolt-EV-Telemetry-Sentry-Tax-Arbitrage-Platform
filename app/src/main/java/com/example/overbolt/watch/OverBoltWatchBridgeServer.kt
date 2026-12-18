@@ -195,7 +195,9 @@ class OverBoltWatchBridgeServer(
             }
 
             val method = requestLine[0].uppercase(Locale.US)
-            val path = requestLine[1].substringBefore("?")
+            val fullTarget = requestLine[1]
+            val path = fullTarget.substringBefore("?")
+            val queryString = fullTarget.substringAfter("?", "")
 
             // Serve bundled Zepp OS 5 preview .zpk binary BEFORE token auth because Zepp App's
             // built-in OkHttp QR downloader cannot send custom X-OverBolt-Watch-Token headers.
@@ -247,18 +249,21 @@ class OverBoltWatchBridgeServer(
             _lastWatchSyncMs.value = System.currentTimeMillis()
 
             when {
-                method == "GET" && (path == "/api/watch/status" || path == "/status") -> {
+                method == "GET" && (path == "/api/watch/status" || path == "/watch/status" || path == "/status") -> {
                     sendJson(sock, 200, "OK", buildStatusJson())
                 }
 
-                method == "POST" && path == "/api/watch/classify" -> {
+                method == "POST" && (path == "/api/watch/classify" || path == "/watch/classify" || path == "/watch/trip-tag" || path == "/api/watch/trip-tag") -> {
                     val requestedTag = runCatching {
-                        JSONObject(bodyPart.ifBlank { "{}" }).optString("classification", "BUSINESS")
+                        val obj = JSONObject(bodyPart.ifBlank { "{}" })
+                        obj.optString("classification").ifBlank { obj.optString("tag", "BUSINESS") }
                     }.getOrDefault("BUSINESS").uppercase(Locale.US)
 
                     val classification = when (requestedTag) {
                         "BUSINESS" -> TripClassification.BUSINESS
                         "COMMUTE" -> TripClassification.COMMUTE
+                        "MEDICAL" -> TripClassification.MEDICAL
+                        "CHARITY" -> TripClassification.CHARITY
                         else -> TripClassification.PERSONAL
                     }
                     val latest = latestTripProvider()
@@ -284,7 +289,7 @@ class OverBoltWatchBridgeServer(
                     }
                 }
 
-                method == "POST" && path == "/api/watch/remote-climate" -> {
+                method == "POST" && (path == "/api/watch/remote-climate" || path == "/watch/remote-climate") -> {
                     onTriggerRemoteClimate()
                     sendJson(
                         sock,
@@ -296,10 +301,12 @@ class OverBoltWatchBridgeServer(
                     )
                 }
 
-                method == "POST" && path == "/api/watch/family-pass" -> {
+                method == "POST" && (path == "/api/watch/family-pass" || path == "/watch/family-pass") -> {
+                    val queryMin = Regex("(?:^|&)min=(\\d+)").find(queryString)?.groupValues?.get(1)?.toIntOrNull()
                     val mins = runCatching {
-                        JSONObject(bodyPart.ifBlank { "{}" }).optInt("minutes", 10)
-                    }.getOrDefault(10).coerceIn(1, 60)
+                        val obj = JSONObject(bodyPart.ifBlank { "{}" })
+                        if (obj.has("minutes")) obj.optInt("minutes", 10) else (queryMin ?: 10)
+                    }.getOrDefault(queryMin ?: 10).coerceIn(1, 60)
                     onGrantFamilyPass(mins)
                     sendJson(
                         sock,
@@ -312,7 +319,7 @@ class OverBoltWatchBridgeServer(
                     )
                 }
 
-                method == "POST" && path == "/api/watch/traffic-stop" -> {
+                method == "POST" && (path == "/api/watch/traffic-stop" || path == "/watch/traffic-stop") -> {
                     // Activate-only from watch: stopping strictly requires Primary Phone Biometric unlock!
                     onActivateTrafficStop()
                     sendJson(
@@ -326,7 +333,7 @@ class OverBoltWatchBridgeServer(
                     )
                 }
 
-                method == "GET" && path == "/api/watch/shift-state" -> {
+                method == "GET" && (path == "/api/watch/shift-state" || path == "/watch/shift-state") -> {
                     val armed = _armedShiftState.value
                     sendJson(
                         sock,
@@ -343,7 +350,7 @@ class OverBoltWatchBridgeServer(
                     )
                 }
 
-                method == "POST" && path == "/api/watch/shift-audit" -> {
+                method == "POST" && (path == "/api/watch/shift-audit" || path == "/watch/shift-audit") -> {
                     val json = runCatching { JSONObject(bodyPart.ifBlank { "{}" }) }.getOrNull()
                     if (json == null) {
                         sendJson(sock, 400, "Bad Request", JSONObject().put("ok", false).put("error", "Invalid JSON body"))
