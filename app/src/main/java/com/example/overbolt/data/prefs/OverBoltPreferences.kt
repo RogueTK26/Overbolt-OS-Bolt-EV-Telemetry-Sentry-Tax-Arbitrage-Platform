@@ -116,12 +116,6 @@ data class OverBoltSettings(
     val homeOfficeQualified: Boolean = false,
     val googleRoadsApiKey: String = "",
 
-    // v2.1 Absorbed MileTrack Offline / MileAudit Pro Settings
-    val gracePeriodMinutes: Int = 5,
-    val ocrMatchBufferMinutes: Int = 45,
-    val homeOfficeQualified: Boolean = false,
-    val googleRoadsApiKey: String = "",
-
     // =====================================================================================
     // GLOBAL HIGH-BANDWIDTH DATA MODE (Unlimited SIM e.g. Mint Mobile Priority Cap)
     // =====================================================================================
@@ -292,12 +286,6 @@ class OverBoltPreferences(private val context: Context) {
         val HOME_OFFICE_QUALIFIED = booleanPreferencesKey("home_office_qualified")
         val GOOGLE_ROADS_API_KEY = stringPreferencesKey("google_roads_api_key")
 
-        // Absorbed MileTrack Offline / MileAudit Pro Keys
-        val GRACE_PERIOD_MINUTES = intPreferencesKey("grace_period_minutes")
-        val OCR_MATCH_BUFFER_MINUTES = intPreferencesKey("ocr_match_buffer_minutes")
-        val HOME_OFFICE_QUALIFIED = booleanPreferencesKey("home_office_qualified")
-        val GOOGLE_ROADS_API_KEY = stringPreferencesKey("google_roads_api_key")
-
         // Global High-Bandwidth Data Mode
         val HIGH_BW_ENABLED = booleanPreferencesKey("high_bw_enabled")
         val HIGH_BW_CAP_GB = doublePreferencesKey("high_bw_cap_gb")
@@ -438,10 +426,6 @@ class OverBoltPreferences(private val context: Context) {
         ocrMatchBufferMinutes = prefs[Keys.OCR_MATCH_BUFFER_MINUTES] ?: 45,
         homeOfficeQualified = prefs[Keys.HOME_OFFICE_QUALIFIED] ?: false,
         googleRoadsApiKey = prefs[Keys.GOOGLE_ROADS_API_KEY] ?: "",
-        gracePeriodMinutes = prefs[Keys.GRACE_PERIOD_MINUTES] ?: 5,
-        ocrMatchBufferMinutes = prefs[Keys.OCR_MATCH_BUFFER_MINUTES] ?: 45,
-        homeOfficeQualified = prefs[Keys.HOME_OFFICE_QUALIFIED] ?: false,
-        googleRoadsApiKey = prefs[Keys.GOOGLE_ROADS_API_KEY] ?: "",
         highBandwidthModeEnabled = prefs[Keys.HIGH_BW_ENABLED] ?: false,
         monthlyPriorityCapGb = prefs[Keys.HIGH_BW_CAP_GB] ?: 40.0,
         softThrottlePercent = prefs[Keys.HIGH_BW_SOFT_THROTTLE] ?: 85,
@@ -575,10 +559,6 @@ class OverBoltPreferences(private val context: Context) {
             prefs[Keys.AAC_FIRST_ITEM] = updated.aacFirstItem.ifBlank { "Drive" }
             prefs[Keys.AAC_THEN_ITEM] = updated.aacThenItem.ifBlank { "Home" }
             prefs[Keys.TIMING_FIREWALL_JSON] = updated.timingFirewallChecklistJson
-            prefs[Keys.GRACE_PERIOD_MINUTES] = updated.gracePeriodMinutes.coerceIn(0, 60)
-            prefs[Keys.OCR_MATCH_BUFFER_MINUTES] = updated.ocrMatchBufferMinutes.coerceIn(5, 240)
-            prefs[Keys.HOME_OFFICE_QUALIFIED] = updated.homeOfficeQualified
-            prefs[Keys.GOOGLE_ROADS_API_KEY] = updated.googleRoadsApiKey.trim()
             prefs[Keys.GRACE_PERIOD_MINUTES] = updated.gracePeriodMinutes.coerceIn(0, 60)
             prefs[Keys.OCR_MATCH_BUFFER_MINUTES] = updated.ocrMatchBufferMinutes.coerceIn(5, 240)
             prefs[Keys.HOME_OFFICE_QUALIFIED] = updated.homeOfficeQualified

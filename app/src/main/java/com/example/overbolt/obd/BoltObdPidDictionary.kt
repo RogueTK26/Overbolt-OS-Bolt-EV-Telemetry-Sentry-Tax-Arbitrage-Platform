@@ -448,12 +448,12 @@ object BoltObdPidDictionary {
     /**
      * Standard GM / Bolt EV Temperature Byte (PID 22 43 4F / 01 46):
      *   - Raw °C = Byte A - 40
-     *   - Plausibility check: strictly within -40°C..+75°C (-40°F..+167°F) so invalid bytes never slip through!
+     *   - Plausibility check: strictly within -40°C..+85°C (-40°F..+185°F) so invalid bytes never slip through!
      */
     fun decodeTempCelsius(bytes: ByteArray): Double? {
         if (bytes.isEmpty()) return null
         val c = (u8(bytes[0]) - 40).toDouble()
-        return c.takeIf { it in -40.0..75.0 }
+        return c.takeIf { it in -40.0..85.0 }
     }
 
     fun decodeTempFahrenheit(bytes: ByteArray): Double? =
@@ -466,12 +466,12 @@ object BoltObdPidDictionary {
         return kpa.takeIf { it in 0.0..15000.0 }
     }
 
-    /** GM BCM TPMS Tire Pressure (Byte A * 4 kPa -> PSI; Bolt target is 38 PSI). */
+    /** GM BCM TPMS Tire Pressure (Byte A * 4 kPa -> PSI; Bolt target is 38 PSI, valid 5..80 PSI). */
     fun decodeTpmsPsi(bytes: ByteArray): Double? {
         if (bytes.isEmpty()) return null
         val kpa = u8(bytes[0]) * 4.0
         val psi = ((kpa * 0.1450377) * 10.0).roundToInt() / 10.0
-        return psi.takeIf { it in 10.0..65.0 }
+        return psi.takeIf { it in 5.0..80.0 }
     }
 
     /** Decodes a single 2021 Bolt EV cell voltage PID (224001..224060) in Volts (2.5V..4.35V). */

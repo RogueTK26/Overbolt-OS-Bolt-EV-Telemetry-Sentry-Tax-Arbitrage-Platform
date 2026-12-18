@@ -601,7 +601,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 prius50MpgEquivalentCostUsd = summary.prius50MpgGasCostUsd,
                 ice28MpgEquivalentCostUsd = summary.standard28MpgGasCostUsd,
                 irsDeductionValueUsd = summary.irsTaxDeductionUsd,
-                netEvTaxArbitrageProfitUsd = summary.netEvTaxArbitrageProfitUsd
+                netEvTaxArbitrageProfitUsd = summary.netEvArbitrageProfitUsd
             )
 
             val savedId = repository.saveTrip(trip)
@@ -1174,15 +1174,6 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             val res = exporter.exportFullJsonBackup(uri, snap)
             _isBusy.value = false
             postStatus(res.getOrElse { "JSON backup failed: ${it.message}" })
-        }
-    }
-
-    fun exportSqliteDbBackupToUri(uri: Uri) {
-        viewModelScope.launch {
-            _isBusy.value = true
-            val res = exporter.exportSqliteDatabaseBackup(uri, database)
-            _isBusy.value = false
-            postStatus(res.getOrElse { "SQLite .db export failed: ${it.message}" })
         }
     }
 

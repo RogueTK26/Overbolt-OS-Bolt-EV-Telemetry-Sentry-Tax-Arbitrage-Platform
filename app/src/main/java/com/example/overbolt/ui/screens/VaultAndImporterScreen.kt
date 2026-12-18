@@ -582,16 +582,6 @@ fun VaultAndImporterScreen(
                     Text("Export WAL-Checkpointed SQLite (.db)")
                 }
 
-                OutlinedButton(
-                    onClick = { sqliteDbBackupLauncher.launch("overbolt_os_vault_$dateTag.db") },
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth().testTag("export_sqlite_db_backup_btn")
-                ) {
-                    Icon(Icons.Default.Storage, contentDescription = "Export SQLite DB Backup", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Export WAL-Checkpointed SQLite (.db)")
-                }
-
                 if (isNetworkProvider) {
                     HorizontalDivider(color = HairlineSlateBorder)
                     Text(

@@ -254,10 +254,14 @@ class OverBoltWatchBridgeServer(
                 }
 
                 method == "POST" && (path == "/api/watch/classify" || path == "/watch/classify" || path == "/watch/trip-tag" || path == "/api/watch/trip-tag") -> {
+                    val queryTag = Regex("(?:^|&)(?:type|tag|classification)=([A-Za-z_]+)")
+                        .find(queryString)?.groupValues?.get(1)
                     val requestedTag = runCatching {
                         val obj = JSONObject(bodyPart.ifBlank { "{}" })
-                        obj.optString("classification").ifBlank { obj.optString("tag", "BUSINESS") }
-                    }.getOrDefault("BUSINESS").uppercase(Locale.US)
+                        obj.optString("classification")
+                            .ifBlank { obj.optString("tag") }
+                            .ifBlank { queryTag ?: "BUSINESS" }
+                    }.getOrDefault(queryTag ?: "BUSINESS").uppercase(Locale.US)
 
                     val classification = when (requestedTag) {
                         "BUSINESS" -> TripClassification.BUSINESS
