@@ -476,24 +476,40 @@ fun WatchCompanionSimulatorScreen(
                                                     viewModel.postStatus("Watch tagged next trip as ${cls.name} (IRS).")
                                                     triggerWatchBuzz("Tagged ${cls.name}")
                                                 }
+                                                viewModel.recordWatchSimulatorReceipt(
+                                                    endpoint = "/api/watch/trip-tag",
+                                                    summary = "Simulator tagged trip as ${cls.name}"
+                                                )
                                                 appendLog("SYNC → Trip classified ${cls.name}")
                                             },
                                             onPreHeat = {
                                                 viewModel.triggerEsp32Action(
-                                                    "/climate/preheat",
+                                                    "/api/remote-start",
                                                     "Amazfit Watch Remote Pre-Heat"
                                                 )
+                                                viewModel.recordWatchSimulatorReceipt(
+                                                    endpoint = "/api/watch/remote-climate",
+                                                    summary = "Simulator dispatched ESP32 /api/remote-start"
+                                                )
                                                 triggerWatchBuzz("ESP32 Pre-Heat Sent")
-                                                appendLog("SYNC → ESP32 /climate/preheat dispatched")
+                                                appendLog("SYNC → ESP32 /api/remote-start dispatched")
                                             },
                                             onFamilyPass = {
                                                 viewModel.securityCoordinator.grantFamilyPass(10)
+                                                viewModel.recordWatchSimulatorReceipt(
+                                                    endpoint = "/api/watch/family-pass",
+                                                    summary = "Simulator granted 10-min Sentry Family Pass"
+                                                )
                                                 triggerWatchBuzz("Family Pass 10m ON")
                                                 appendLog("SYNC → 10-min Sentry Family Pass granted")
                                             },
                                             onToggleSentry = {
                                                 if (settings.sentryArmed) {
                                                     viewModel.securityCoordinator.disarmSentry()
+                                                    viewModel.recordWatchSimulatorReceipt(
+                                                        endpoint = "/api/watch/sentry",
+                                                        summary = "Simulator disarmed Sentry Mode"
+                                                    )
                                                     triggerWatchBuzz("Sentry Disarmed")
                                                     appendLog("SYNC → Sentry Mode disarmed")
                                                 } else {
@@ -501,22 +517,40 @@ fun WatchCompanionSimulatorScreen(
                                                         carOnDeliveryPlacard = false,
                                                         skipCountdown = true
                                                     )
+                                                    viewModel.recordWatchSimulatorReceipt(
+                                                        endpoint = "/api/watch/sentry",
+                                                        summary = "Simulator armed Sentry Mode"
+                                                    )
                                                     triggerWatchBuzz("Sentry ARMED", doublePulse = true)
                                                     appendLog("SYNC → Sentry Mode armed")
                                                 }
                                             },
                                             onTriggerTrafficStop = {
                                                 if (settings.trafficStopActive) {
-                                                    viewModel.securityCoordinator.stopTrafficStopMode(
-                                                        verifiedByPrimaryPhone = true
-                                                    )
-                                                    triggerWatchBuzz("Traffic Stop Ended")
-                                                    appendLog("SYNC → Traffic Stop ended")
+                                                    if (settings.trafficStopIsTestMode) {
+                                                        viewModel.securityCoordinator.stopTrafficStopMode(
+                                                            verifiedByPrimaryPhone = true
+                                                        )
+                                                        viewModel.recordWatchSimulatorReceipt(
+                                                            endpoint = "/api/watch/traffic-stop",
+                                                            summary = "Simulator ended Practice Test Drill"
+                                                        )
+                                                        triggerWatchBuzz("Drill Ended")
+                                                        appendLog("SYNC → Practice Drill ended")
+                                                    } else {
+                                                        viewModel.postStatus("Live Traffic Stop cannot be disarmed from wrist — unlock via BiometricPrompt on primary phone.")
+                                                        triggerWatchBuzz("Phone Biometric Req", doublePulse = true)
+                                                        appendLog("LOCKED → Primary phone biometric required to stop live mode")
+                                                    }
                                                 } else {
                                                     viewModel.securityCoordinator.activateTrafficStopMode(
                                                         isTestMode = true
                                                     )
-                                                    triggerWatchBuzz("TRAFFIC STOP LIVE!", doublePulse = true)
+                                                    viewModel.recordWatchSimulatorReceipt(
+                                                        endpoint = "/api/watch/traffic-stop",
+                                                        summary = "Simulator triggered Traffic Stop Practice Drill"
+                                                    )
+                                                    triggerWatchBuzz("TRAFFIC STOP DRILL!", doublePulse = true)
                                                     appendLog("SYNC → Traffic Stop Practice Drill triggered")
                                                 }
                                             }
@@ -540,6 +574,10 @@ fun WatchCompanionSimulatorScreen(
                                             onHapticFeedback = { msg, dbl -> triggerWatchBuzz(msg, dbl) },
                                             onShiftCompleted = { rawLog ->
                                                 viewModel.saveWatchShiftAudit(rawLog)
+                                                viewModel.recordWatchSimulatorReceipt(
+                                                    endpoint = "/api/watch/shift-audit",
+                                                    summary = "Simulator saved FLSA Shift Audit (${rawLog.totalUnpaidSeconds}s • ${rawLog.pcProfileType})"
+                                                )
                                                 appendLog("FLSA AUDIT SAVED → ${rawLog.totalUnpaidSeconds}s (${rawLog.pcProfileType})")
                                             }
                                         )

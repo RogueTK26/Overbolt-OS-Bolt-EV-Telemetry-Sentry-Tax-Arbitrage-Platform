@@ -400,7 +400,10 @@ private fun OverBoltMainContentHost(
                     onOpenWatchSimulator = { onOpenDedicated(DedicatedVehicleScreen.WATCH_SIMULATOR) },
                     onOpenTrafficStop = { onOpenDedicated(DedicatedVehicleScreen.TRAFFIC_STOP) }
                 )
-                OverBoltTab.TRIPS -> TripsLedgerScreen(viewModel = viewModel)
+                OverBoltTab.TRIPS -> TripsLedgerScreen(
+                    viewModel = viewModel,
+                    onOpenWatchSimulator = { onOpenDedicated(DedicatedVehicleScreen.WATCH_SIMULATOR) }
+                )
                 OverBoltTab.CHARGING -> ChargingAndFrostScreen(viewModel = viewModel)
                 OverBoltTab.BATTERY -> BatteryHealthScreen(viewModel = viewModel)
                 OverBoltTab.STUDIO -> StudioAndTheaterHub(

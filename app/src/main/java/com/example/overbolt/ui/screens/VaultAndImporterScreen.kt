@@ -35,7 +35,7 @@ import com.example.overbolt.profiles.HardwareProfilePreset
 import com.example.overbolt.profiles.ObdProtocolProfile
 import com.example.overbolt.ui.OverBoltViewModel
 import com.example.overbolt.ui.components.CockpitCard
-import com.example.overbolt.ui.components.FlsaAndCustodyVaultCard
+import com.example.overbolt.ui.components.MasterBundleAndMrePdfCard
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -103,6 +103,11 @@ fun VaultAndImporterScreen(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
         uri?.let { viewModel.exportHandbookPdfToUri(it) }
+    }
+    val neonHardwareCoachPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        uri?.let { viewModel.exportNeonHardwareCoachPdfToUri(it) }
     }
 
     // Zero-permission Android Photo Picker for ML Kit OCR screenshots (ChargePoint, NeoCharge, Instacart, DoorDash)
@@ -200,7 +205,7 @@ fun VaultAndImporterScreen(
                             val ok = OverBoltDebugLogger.shareLogFile(context)
                             if (!ok) viewModel.postStatus("Could not open Android Share Sheet.")
                         },
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("vault_share_debug_log_btn"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vault_share_debug_log_btn"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Share Log", modifier = Modifier.size(16.dp))
@@ -209,7 +214,7 @@ fun VaultAndImporterScreen(
                     }
                     OutlinedButton(
                         onClick = { saveDebugLogLauncher.launch("OverBolt_Debug_Log_$dateTag.txt") },
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("vault_save_debug_log_btn"),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vault_save_debug_log_btn"),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.SaveAlt, contentDescription = "Save Log", modifier = Modifier.size(16.dp))
@@ -223,7 +228,7 @@ fun VaultAndImporterScreen(
                             val count = OverBoltDebugLogger.copyFullLogToClipboard(context)
                             viewModel.postStatus("Copied $count debug log lines to clipboard.")
                         },
-                        modifier = Modifier.weight(1f).height(44.dp).testTag("vault_copy_debug_log_btn")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("vault_copy_debug_log_btn")
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy Log", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -234,7 +239,7 @@ fun VaultAndImporterScreen(
                             OverBoltDebugLogger.clearLogs()
                             viewModel.postStatus("Cleared diagnostic log file.")
                         },
-                        modifier = Modifier.weight(0.75f).height(44.dp).testTag("vault_clear_debug_log_btn")
+                        modifier = Modifier.weight(0.75f).heightIn(min = 48.dp).testTag("vault_clear_debug_log_btn")
                     ) {
                         Text("Clear", color = ThermalAmber, maxLines = 1)
                     }
@@ -450,7 +455,56 @@ fun VaultAndImporterScreen(
                 ) {
                     Icon(Icons.Default.PictureAsPdf, contentDescription = "Download Handbook PDF", modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Download OverBolt OS Handbook (PDF)")
+                    Text("Download OverBolt OS Handbook (PDF)", maxLines = 1)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            neonHardwareCoachPdfLauncher.launch(
+                                "OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach_$dateTag.pdf"
+                            )
+                        },
+                        enabled = !isBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .height(48.dp)
+                            .testTag("download_neon_hardware_coach_pdf_btn")
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = "Gemini Neon Coach PDF", modifier = Modifier.size(17.dp), tint = BoltElectricCyan)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Neon Live Coach (PDF)", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val prompt = viewModel.readBundledNeonLivePromptText()
+                            if (prompt.isNotBlank()) {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "OverBolt Gemini Neon Live Camera Prompt",
+                                        prompt
+                                    )
+                                )
+                                viewModel.postStatus("Copied Gemini Neon Live-Camera Hardware Prompt to clipboard!")
+                            } else {
+                                viewModel.postStatus("Could not load bundled Gemini Neon prompt asset.")
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .height(48.dp)
+                            .testTag("copy_neon_live_prompt_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Live Camera Prompt", modifier = Modifier.size(16.dp), tint = RegenEmerald)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy Prompt", maxLines = 1)
+                    }
                 }
             }
         }
@@ -1263,11 +1317,11 @@ fun VaultAndImporterScreen(
             }
         }
 
-        // 4B. FLSA PRE-SHIFT TIMEWARP AUDIT & PRIVATE CUSTODY EVIDENCE VAULT (100% PII-FREE)
+        // 4B. UNIVERSAL SCHEMA v2.0.0 MASTER BUNDLE & MRE 902(14) CERTIFIED EVIDENCE PDF
+        // (FLSA Pre-Shift Timewarp Audit, Watch Data Receipts & Overnight Vault now live at the bottom of Trips!)
         item {
-            FlsaAndCustodyVaultCard(
-                viewModel = viewModel,
-                onOpenWatchSimulator = onOpenWatchSimulator
+            com.example.overbolt.ui.components.MasterBundleAndMrePdfCard(
+                viewModel = viewModel
             )
         }
 

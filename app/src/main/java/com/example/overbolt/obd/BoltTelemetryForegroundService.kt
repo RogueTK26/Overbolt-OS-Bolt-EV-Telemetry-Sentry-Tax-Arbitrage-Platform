@@ -33,15 +33,44 @@ class BoltTelemetryForegroundService : Service() {
         const val NOTIFICATION_ID = 2021
         private const val EXTRA_STATUS = "status"
         private const val EXTRA_CAR_ACTIVE = "car_active"
+        private const val EXTRA_LOCATION_WATCH = "location_watch"
+
+        fun computeSafeForegroundServiceType(
+            context: Context,
+            carActive: Boolean,
+            locationWatchActive: Boolean
+        ): Int {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+            var fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+
+            val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+            if (carActive && hasBtPermission) {
+                fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+
+            val hasLocationPermission =
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+            if (locationWatchActive && hasLocationPermission) {
+                fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            return fgType
+        }
 
         fun startOrUpdate(
             context: Context,
             statusText: String = "Ready for your watch",
-            carActive: Boolean = false
+            carActive: Boolean = false,
+            locationWatchActive: Boolean = false
         ) {
             val intent = Intent(context, BoltTelemetryForegroundService::class.java).apply {
                 putExtra(EXTRA_STATUS, statusText)
                 putExtra(EXTRA_CAR_ACTIVE, carActive)
+                putExtra(EXTRA_LOCATION_WATCH, locationWatchActive)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -53,7 +82,7 @@ class BoltTelemetryForegroundService : Service() {
         }
 
         fun start(context: Context, statusText: String = "Connected to your car") {
-            startOrUpdate(context, statusText, carActive = true)
+            startOrUpdate(context, statusText, carActive = true, locationWatchActive = true)
         }
 
         fun stop(context: Context) {
@@ -66,20 +95,18 @@ class BoltTelemetryForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val statusText = intent?.getStringExtra(EXTRA_STATUS) ?: "Ready for your watch"
+        val statusText = intent?.getStringExtra(EXTRA_STATUS) ?: "Low-power standby • Ready for car & watch"
         val carActive = intent?.getBooleanExtra(EXTRA_CAR_ACTIVE, false) ?: false
+        val locationWatchActive = intent?.getBooleanExtra(EXTRA_LOCATION_WATCH, false) ?: false
         ensureChannel()
         val notification = buildNotification(statusText)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
-            val fgType = if (carActive && hasBtPermission) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            }
+            val fgType = computeSafeForegroundServiceType(
+                context = this,
+                carActive = carActive,
+                locationWatchActive = locationWatchActive
+            )
             startForeground(NOTIFICATION_ID, notification, fgType)
         } else {
             startForeground(NOTIFICATION_ID, notification)

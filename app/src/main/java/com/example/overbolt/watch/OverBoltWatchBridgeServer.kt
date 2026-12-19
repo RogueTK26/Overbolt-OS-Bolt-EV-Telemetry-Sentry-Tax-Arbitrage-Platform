@@ -1,11 +1,13 @@
 package com.example.overbolt.watch
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.example.overbolt.data.local.ShiftAuditLogEntity
 import com.example.overbolt.data.local.TripClassification
 import com.example.overbolt.data.local.TripEntity
 import com.example.overbolt.data.prefs.OverBoltSettings
+import com.example.overbolt.diagnostics.OverBoltDebugLogger
 import com.example.overbolt.domain.CustodyAndTimewarpBackfillEngine
 import com.example.overbolt.obd.BoltLiveTelemetry
 import kotlinx.coroutines.CoroutineScope
@@ -14,15 +16,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedWriter
 import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -40,6 +47,37 @@ data class ArmedShiftState(
     val t0ArrivedParkedUtc: Long? = null,
     val t1ChargePluggedUtc: Long? = null,
     val chargeSessionId: String? = null
+)
+
+/**
+ * Individual verified watch packet or simulator command receipt displayed on the Trips screen
+ * Watch Connectivity & Data Receipt confirmation card. Never stores auth tokens.
+ */
+data class WatchReceiptEntry(
+    val timestampEpochMs: Long,
+    val source: String,       // "ZEPP_HTTP", "LOOPBACK_PING", "WATCH_SIMULATOR"
+    val method: String,
+    val endpoint: String,
+    val statusCode: Int,
+    val summary: String
+)
+
+/**
+ * Live diagnostic snapshot of the local loopback Amazfit Balance 2 Watch Bridge (`127.0.0.1`).
+ */
+data class WatchConnectivityStatus(
+    val isRunning: Boolean = false,
+    val port: Int = 8765,
+    val tokenConfigured: Boolean = false,
+    val totalPacketsReceived: Int = 0,
+    val totalCommandsReceived: Int = 0,
+    val authFailuresCount: Int = 0,
+    val lastPacketEpochMs: Long = 0L,
+    val lastLatencyMs: Long? = null,
+    val lastSource: String = "NONE",
+    val lastEndpoint: String = "--",
+    val lastPayloadSummary: String = "No watch data received yet",
+    val recentReceipts: List<WatchReceiptEntry> = emptyList()
 )
 
 /**
@@ -69,6 +107,7 @@ class OverBoltWatchBridgeServer(
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var activePort: Int = -1
+    private val receiptLock = Any()
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -79,6 +118,9 @@ class OverBoltWatchBridgeServer(
     private val _armedShiftState = MutableStateFlow(ArmedShiftState())
     val armedShiftState: StateFlow<ArmedShiftState> = _armedShiftState.asStateFlow()
 
+    private val _receiptStatus = MutableStateFlow(WatchConnectivityStatus())
+    val receiptStatus: StateFlow<WatchConnectivityStatus> = _receiptStatus.asStateFlow()
+
     /**
      * Called when the Bolt EV shifts into Park inside the configured workplace geofence (or
      * manually armed from the app/simulator). Stamps `T0` so the watch automatically prompts
@@ -88,12 +130,21 @@ class OverBoltWatchBridgeServer(
         site: String = settingsProvider().workGeofenceSiteLabel,
         t0Utc: Long = System.currentTimeMillis()
     ) {
+        val cleanSite = site.ifBlank { "WORK_SITE_PRIMARY" }
         _armedShiftState.value = ArmedShiftState(
             armed = true,
-            site = site.ifBlank { "WORK_SITE_PRIMARY" },
+            site = cleanSite,
             t0ArrivedParkedUtc = t0Utc,
             t1ChargePluggedUtc = null,
             chargeSessionId = null
+        )
+        recordExternalReceipt(
+            source = "GEOFENCE_ARM",
+            method = "EVENT",
+            endpoint = "/api/watch/shift-state",
+            statusCode = 200,
+            isCommand = false,
+            summary = "T0 armed for $cleanSite"
         )
     }
 
@@ -106,12 +157,21 @@ class OverBoltWatchBridgeServer(
         chargeSessionId: String? = null
     ) {
         val current = _armedShiftState.value
+        val cleanSite = current.site.ifBlank { settingsProvider().workGeofenceSiteLabel }
         _armedShiftState.value = current.copy(
             armed = true,
-            site = current.site.ifBlank { settingsProvider().workGeofenceSiteLabel },
+            site = cleanSite,
             t0ArrivedParkedUtc = current.t0ArrivedParkedUtc ?: t1Utc,
             t1ChargePluggedUtc = t1Utc,
             chargeSessionId = chargeSessionId ?: current.chargeSessionId
+        )
+        recordExternalReceipt(
+            source = "CHARGER_PLUG",
+            method = "EVENT",
+            endpoint = "/api/watch/shift-state",
+            statusCode = 200,
+            isCommand = false,
+            summary = "T1 ChargePoint plug-in anchored ($cleanSite)"
         )
     }
 
@@ -125,6 +185,89 @@ class OverBoltWatchBridgeServer(
         )
     }
 
+    /**
+     * Logs an in-app Watch Simulator action or system watch event into the shared receipt log
+     * so bench verification and real Zepp OS HTTP packets appear side-by-side on Trips.
+     */
+    fun recordExternalReceipt(
+        source: String,
+        method: String = "SIM",
+        endpoint: String,
+        statusCode: Int = 200,
+        isCommand: Boolean = true,
+        latencyMs: Long? = null,
+        summary: String
+    ) {
+        val nowMs = System.currentTimeMillis()
+        _lastWatchSyncMs.value = nowMs
+        appendReceiptInternal(
+            timestampMs = nowMs,
+            source = source,
+            method = method,
+            endpoint = endpoint,
+            statusCode = statusCode,
+            isCommand = isCommand,
+            isAuthFailure = statusCode == 401,
+            latencyMs = latencyMs,
+            summary = summary
+        )
+    }
+
+    /**
+     * Executes a real local TCP/HTTP loopback self-test against `http://127.0.0.1:<port>/api/watch/status`
+     * using `X-OverBolt-Watch-Token` (never logging the token itself) to confirm that the socket
+     * is bound, reachable, and returning valid JSON telemetry.
+     */
+    suspend fun runLoopbackSelfTest(
+        portOverride: Int? = null,
+        tokenOverride: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val s = settingsProvider()
+            val targetPort = (portOverride ?: activePort.takeIf { it > 0 } ?: s.watchBridgePort)
+                .coerceIn(1024, 65535)
+            val token = (tokenOverride ?: s.watchBridgeToken).trim()
+            val startElapsed = SystemClock.elapsedRealtime()
+
+            val conn = (URL("http://127.0.0.1:$targetPort/api/watch/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2500
+                readTimeout = 2500
+                setRequestProperty("X-OverBolt-Ping-Source", "LOOPBACK_PING")
+                if (token.isNotEmpty()) {
+                    setRequestProperty("X-OverBolt-Watch-Token", token)
+                }
+            }
+            try {
+                val code = conn.responseCode
+                val latency = (SystemClock.elapsedRealtime() - startElapsed).coerceAtLeast(1L)
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val rawBody = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code != 200) {
+                    error("HTTP $code from 127.0.0.1:$targetPort ($rawBody)")
+                }
+                val parsed = JSONObject(rawBody)
+                val soc = parsed.optDouble("socPercent", 0.0)
+                val shiftArmed = parsed.optBoolean("armShift", false)
+                synchronized(receiptLock) {
+                    _receiptStatus.update { cur ->
+                        cur.copy(
+                            isRunning = _isRunning.value,
+                            port = targetPort,
+                            tokenConfigured = token.isNotEmpty(),
+                            lastLatencyMs = latency
+                        )
+                    }
+                }
+                val msg = "Watch Bridge OK on 127.0.0.1:$targetPort (${latency}ms • SoC ${String.format(Locale.US, "%.1f%%", soc)} • ShiftArmed=$shiftArmed)"
+                OverBoltDebugLogger.log("WATCH", "SELF_TEST_OK", msg)
+                msg
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     fun hasBundledWatchZpk(): Boolean {
         return runCatching {
             context.assets.list("")?.contains(WATCH_ZPK_ASSET_NAME) == true
@@ -133,17 +276,24 @@ class OverBoltWatchBridgeServer(
 
     fun start(port: Int) {
         val safePort = port.coerceIn(1024, 65535)
-        if (_isRunning.value && activePort == safePort) return
+        if (_isRunning.value && activePort == safePort) {
+            refreshSocketStateMeta(isRunningNow = true, portNow = safePort)
+            return
+        }
         stop()
 
         acceptJob = scope.launch(Dispatchers.IO) {
             try {
-                // Strictly bind to loopback 127.0.0.1 so only local apps on this phone can connect
+                // Strictly bind to loopback 127.0.0.1 with SO_REUSEADDR so rapid Watch Bridge toggles never hit TIME_WAIT BindException
                 val loopback = InetAddress.getByName("127.0.0.1")
-                val socket = ServerSocket(safePort, 16, loopback)
+                val socket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(loopback, safePort), 16)
+                }
                 serverSocket = socket
                 activePort = safePort
                 _isRunning.value = true
+                refreshSocketStateMeta(isRunningNow = true, portNow = safePort)
                 Log.i(TAG, "Amazfit Balance 2 Watch Bridge listening on 127.0.0.1:$safePort")
 
                 while (isActive && !socket.isClosed) {
@@ -161,6 +311,7 @@ class OverBoltWatchBridgeServer(
             } finally {
                 _isRunning.value = false
                 activePort = -1
+                refreshSocketStateMeta(isRunningNow = false, portNow = safePort)
             }
         }
     }
@@ -174,7 +325,62 @@ class OverBoltWatchBridgeServer(
         }
         serverSocket = null
         _isRunning.value = false
+        val lastPort = if (activePort > 0) activePort else settingsProvider().watchBridgePort
         activePort = -1
+        refreshSocketStateMeta(isRunningNow = false, portNow = lastPort)
+    }
+
+    private fun refreshSocketStateMeta(isRunningNow: Boolean, portNow: Int) {
+        val hasToken = settingsProvider().watchBridgeToken.trim().isNotEmpty()
+        synchronized(receiptLock) {
+            _receiptStatus.update { cur ->
+                cur.copy(
+                    isRunning = isRunningNow,
+                    port = portNow,
+                    tokenConfigured = hasToken
+                )
+            }
+        }
+    }
+
+    private fun appendReceiptInternal(
+        timestampMs: Long,
+        source: String,
+        method: String,
+        endpoint: String,
+        statusCode: Int,
+        isCommand: Boolean,
+        isAuthFailure: Boolean,
+        latencyMs: Long? = null,
+        summary: String
+    ) {
+        val s = settingsProvider()
+        val entry = WatchReceiptEntry(
+            timestampEpochMs = timestampMs,
+            source = source,
+            method = method,
+            endpoint = endpoint,
+            statusCode = statusCode,
+            summary = summary
+        )
+        synchronized(receiptLock) {
+            _receiptStatus.update { cur ->
+                cur.copy(
+                    isRunning = _isRunning.value,
+                    port = if (activePort > 0) activePort else s.watchBridgePort,
+                    tokenConfigured = s.watchBridgeToken.trim().isNotEmpty(),
+                    totalPacketsReceived = cur.totalPacketsReceived + 1,
+                    totalCommandsReceived = cur.totalCommandsReceived + if (isCommand) 1 else 0,
+                    authFailuresCount = cur.authFailuresCount + if (isAuthFailure) 1 else 0,
+                    lastPacketEpochMs = timestampMs,
+                    lastLatencyMs = latencyMs ?: cur.lastLatencyMs,
+                    lastSource = source,
+                    lastEndpoint = "$method $endpoint",
+                    lastPayloadSummary = summary,
+                    recentReceipts = (listOf(entry) + cur.recentReceipts).take(12)
+                )
+            }
+        }
     }
 
     private fun handleClient(client: Socket) {
@@ -198,6 +404,12 @@ class OverBoltWatchBridgeServer(
             val fullTarget = requestLine[1]
             val path = fullTarget.substringBefore("?")
             val queryString = fullTarget.substringAfter("?", "")
+
+            // Support local browser emulator CORS preflight requests on 127.0.0.1
+            if (method == "OPTIONS") {
+                sendCorsOptionsOk(sock)
+                return
+            }
 
             // Serve bundled Zepp OS 5 preview .zpk binary BEFORE token auth because Zepp App's
             // built-in OkHttp QR downloader cannot send custom X-OverBolt-Watch-Token headers.
@@ -231,11 +443,27 @@ class OverBoltWatchBridgeServer(
                 }
             }
 
+            val reqSource = if (headers["x-overbolt-ping-source"].equals("LOOPBACK_PING", ignoreCase = true)) {
+                "LOOPBACK_PING"
+            } else {
+                "ZEPP_HTTP"
+            }
+
             // Optional local shared-secret verification using constant-time digest equality
             val expectedToken = settingsProvider().watchBridgeToken.trim()
             if (expectedToken.isNotEmpty()) {
                 val provided = headers["x-overbolt-watch-token"].orEmpty()
                 if (!constantTimeEquals(expectedToken, provided)) {
+                    appendReceiptInternal(
+                        timestampMs = System.currentTimeMillis(),
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 401,
+                        isCommand = false,
+                        isAuthFailure = true,
+                        summary = "Rejected: X-OverBolt-Watch-Token mismatch (HTTP 401)"
+                    )
                     sendJson(
                         sock,
                         401,
@@ -246,22 +474,45 @@ class OverBoltWatchBridgeServer(
                 }
             }
 
-            _lastWatchSyncMs.value = System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            _lastWatchSyncMs.value = nowMs
+
+            // Support `/api/watch/trip/{business|personal|commute|medical|charity}` path aliases used by HTML emulator
+            val tripSuffixMatch = Regex("^/(?:api/)?watch/trip/([A-Za-z_]+)$").find(path)
 
             when {
                 method == "GET" && (path == "/api/watch/status" || path == "/watch/status" || path == "/status") -> {
-                    sendJson(sock, 200, "OK", buildStatusJson())
+                    val statusPayload = buildStatusJson()
+                    val socVal = statusPayload.optDouble("socPercent", 0.0)
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 200,
+                        isCommand = false,
+                        isAuthFailure = false,
+                        summary = "Telemetry sync OK (SoC ${String.format(Locale.US, "%.1f%%", socVal)})"
+                    )
+                    sendJson(sock, 200, "OK", statusPayload)
                 }
 
-                method == "POST" && (path == "/api/watch/classify" || path == "/watch/classify" || path == "/watch/trip-tag" || path == "/api/watch/trip-tag") -> {
+                method == "POST" && (
+                    path == "/api/watch/classify" ||
+                        path == "/watch/classify" ||
+                        path == "/watch/trip-tag" ||
+                        path == "/api/watch/trip-tag" ||
+                        tripSuffixMatch != null
+                    ) -> {
+                    val pathTag = tripSuffixMatch?.groupValues?.getOrNull(1)
                     val queryTag = Regex("(?:^|&)(?:type|tag|classification)=([A-Za-z_]+)")
                         .find(queryString)?.groupValues?.get(1)
                     val requestedTag = runCatching {
                         val obj = JSONObject(bodyPart.ifBlank { "{}" })
                         obj.optString("classification")
                             .ifBlank { obj.optString("tag") }
-                            .ifBlank { queryTag ?: "BUSINESS" }
-                    }.getOrDefault(queryTag ?: "BUSINESS").uppercase(Locale.US)
+                            .ifBlank { pathTag ?: queryTag ?: "BUSINESS" }
+                    }.getOrDefault(pathTag ?: queryTag ?: "BUSINESS").uppercase(Locale.US)
 
                     val classification = when (requestedTag) {
                         "BUSINESS" -> TripClassification.BUSINESS
@@ -272,6 +523,16 @@ class OverBoltWatchBridgeServer(
                     }
                     val latest = latestTripProvider()
                     if (latest == null) {
+                        appendReceiptInternal(
+                            timestampMs = nowMs,
+                            source = reqSource,
+                            method = method,
+                            endpoint = path,
+                            statusCode = 404,
+                            isCommand = true,
+                            isAuthFailure = false,
+                            summary = "Trip tag ${classification.name} received (no saved trip yet)"
+                        )
                         sendJson(
                             sock,
                             404,
@@ -280,6 +541,16 @@ class OverBoltWatchBridgeServer(
                         )
                     } else {
                         onClassifyLatestTrip(classification)
+                        appendReceiptInternal(
+                            timestampMs = nowMs,
+                            source = reqSource,
+                            method = method,
+                            endpoint = path,
+                            statusCode = 200,
+                            isCommand = true,
+                            isAuthFailure = false,
+                            summary = "Tagged Trip #${latest.id} as ${classification.name}"
+                        )
                         sendJson(
                             sock,
                             200,
@@ -293,8 +564,23 @@ class OverBoltWatchBridgeServer(
                     }
                 }
 
-                method == "POST" && (path == "/api/watch/remote-climate" || path == "/watch/remote-climate") -> {
+                method == "POST" && (
+                    path == "/api/watch/remote-climate" ||
+                        path == "/watch/remote-climate" ||
+                        path == "/api/watch/climate" ||
+                        path == "/watch/climate"
+                    ) -> {
                     onTriggerRemoteClimate()
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 200,
+                        isCommand = true,
+                        isAuthFailure = false,
+                        summary = "Remote Climate Start command received from watch"
+                    )
                     sendJson(
                         sock,
                         200,
@@ -312,6 +598,16 @@ class OverBoltWatchBridgeServer(
                         if (obj.has("minutes")) obj.optInt("minutes", 10) else (queryMin ?: 10)
                     }.getOrDefault(queryMin ?: 10).coerceIn(1, 60)
                     onGrantFamilyPass(mins)
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 200,
+                        isCommand = true,
+                        isAuthFailure = false,
+                        summary = "Sentry Family Pass (${mins}m) granted from watch"
+                    )
                     sendJson(
                         sock,
                         200,
@@ -326,6 +622,16 @@ class OverBoltWatchBridgeServer(
                 method == "POST" && (path == "/api/watch/traffic-stop" || path == "/watch/traffic-stop") -> {
                     // Activate-only from watch: stopping strictly requires Primary Phone Biometric unlock!
                     onActivateTrafficStop()
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 200,
+                        isCommand = true,
+                        isAuthFailure = false,
+                        summary = "Traffic Stop Shield ARMED from wrist"
+                    )
                     sendJson(
                         sock,
                         200,
@@ -339,6 +645,16 @@ class OverBoltWatchBridgeServer(
 
                 method == "GET" && (path == "/api/watch/shift-state" || path == "/watch/shift-state") -> {
                     val armed = _armedShiftState.value
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 200,
+                        isCommand = false,
+                        isAuthFailure = false,
+                        summary = "Shift state polled (armed=${armed.armed}, site=${armed.site})"
+                    )
                     sendJson(
                         sock,
                         200,
@@ -357,11 +673,20 @@ class OverBoltWatchBridgeServer(
                 method == "POST" && (path == "/api/watch/shift-audit" || path == "/watch/shift-audit") -> {
                     val json = runCatching { JSONObject(bodyPart.ifBlank { "{}" }) }.getOrNull()
                     if (json == null) {
+                        appendReceiptInternal(
+                            timestampMs = nowMs,
+                            source = reqSource,
+                            method = method,
+                            endpoint = path,
+                            statusCode = 400,
+                            isCommand = true,
+                            isAuthFailure = false,
+                            summary = "Malformed shift-audit JSON payload (HTTP 400)"
+                        )
                         sendJson(sock, 400, "Bad Request", JSONObject().put("ok", false).put("error", "Invalid JSON body"))
                     } else {
                         val s = settingsProvider()
                         val armed = _armedShiftState.value
-                        val nowMs = System.currentTimeMillis()
                         val t2 = json.optLong("t2Utc", nowMs).takeIf { it > 0L } ?: nowMs
                         val t3 = json.optLong("t3Utc", nowMs).takeIf { it > 0L } ?: nowMs
                         val t4 = json.optLong("t4Utc", nowMs).takeIf { it > 0L } ?: nowMs
@@ -418,6 +743,17 @@ class OverBoltWatchBridgeServer(
                         onShiftAuditReceived(enriched)
                         clearArmedWorkShift()
 
+                        appendReceiptInternal(
+                            timestampMs = nowMs,
+                            source = reqSource,
+                            method = method,
+                            endpoint = path,
+                            statusCode = 200,
+                            isCommand = true,
+                            isAuthFailure = false,
+                            summary = "FLSA Shift Audit saved (${enriched.totalUnpaidSeconds}s • $profileType • 2x $${String.format(Locale.US, "%.2f", enriched.flsaLiquidated2xOwedUsd)})"
+                        )
+
                         sendJson(
                             sock,
                             200,
@@ -436,6 +772,16 @@ class OverBoltWatchBridgeServer(
                 }
 
                 else -> {
+                    appendReceiptInternal(
+                        timestampMs = nowMs,
+                        source = reqSource,
+                        method = method,
+                        endpoint = path,
+                        statusCode = 404,
+                        isCommand = false,
+                        isAuthFailure = false,
+                        summary = "Unknown endpoint: $path (HTTP 404)"
+                    )
                     sendJson(
                         sock,
                         404,
@@ -561,6 +907,7 @@ class OverBoltWatchBridgeServer(
         val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
         writer.write("HTTP/1.1 200 OK\r\n")
         writer.write("Content-Type: $contentType\r\n")
+        writer.write("Access-Control-Allow-Origin: *\r\n")
         if (!attachmentName.isNullOrBlank()) {
             writer.write("Content-Disposition: attachment; filename=\"$attachmentName\"\r\n")
         }
@@ -574,11 +921,24 @@ class OverBoltWatchBridgeServer(
         }
     }
 
+    private fun sendCorsOptionsOk(socket: Socket) {
+        val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
+        writer.write("HTTP/1.1 204 No Content\r\n")
+        writer.write("Access-Control-Allow-Origin: *\r\n")
+        writer.write("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source\r\n")
+        writer.write("Content-Length: 0\r\n")
+        writer.write("Connection: close\r\n\r\n")
+        writer.flush()
+    }
+
     private fun sendJson(socket: Socket, statusCode: Int, statusText: String, payload: JSONObject) {
         val bodyBytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
         val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
         writer.write("HTTP/1.1 $statusCode $statusText\r\n")
         writer.write("Content-Type: application/json; charset=utf-8\r\n")
+        writer.write("Access-Control-Allow-Origin: *\r\n")
+        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source\r\n")
         writer.write("Content-Length: ${bodyBytes.size}\r\n")
         writer.write("Cache-Control: no-store\r\n")
         writer.write("Connection: close\r\n\r\n")

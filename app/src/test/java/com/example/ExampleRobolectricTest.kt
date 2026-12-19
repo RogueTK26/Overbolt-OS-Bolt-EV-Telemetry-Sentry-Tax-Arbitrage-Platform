@@ -300,9 +300,133 @@ class ExampleRobolectricTest {
             val (tsCode, _) = call("POST", "/watch/traffic-stop", "")
             assertEquals(200, tsCode)
             assertTrue(trafficStopTriggered)
+
+            // Verify HTML emulator alias `/api/watch/trip/personal` & CORS `OPTIONS`
+            val (aliasCode, _) = call("POST", "/api/watch/trip/personal", "")
+            assertEquals(200, aliasCode)
+            assertEquals(TripClassification.PERSONAL, lastClassified)
+
+            val optConn = (URL("http://127.0.0.1:$port/api/watch/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "OPTIONS"
+                connectTimeout = 2000
+                readTimeout = 2000
+            }
+            assertEquals(204, optConn.responseCode)
+            optConn.disconnect()
+
+            // Verify invalid token triggers 401 and increments authFailuresCount in receiptStatus
+            val badConn = (URL("http://127.0.0.1:$port/api/watch/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2000
+                readTimeout = 2000
+                setRequestProperty("X-OverBolt-Watch-Token", "wrong-token")
+            }
+            assertEquals(401, badConn.responseCode)
+            badConn.disconnect()
+
+            // Verify built-in loopback self-test used by Trips screen "Verify Link" button
+            val selfTest = runBlocking { server.runLoopbackSelfTest(portOverride = port, tokenOverride = token) }
+            assertTrue("Expected self-test success, got: $selfTest", selfTest.isSuccess)
+
+            val receipts = server.receiptStatus.value
+            assertTrue(receipts.isRunning)
+            assertTrue("Expected >= 6 packets, got ${receipts.totalPacketsReceived}", receipts.totalPacketsReceived >= 6)
+            assertEquals(4, receipts.totalCommandsReceived)
+            assertEquals(1, receipts.authFailuresCount)
+            assertTrue(receipts.recentReceipts.isNotEmpty())
+        } finally {
+            server.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `BoltTelemetryForegroundService computes safe foreground type bitmask and geofence tags round-trip JSON`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fgsType = com.example.overbolt.obd.BoltTelemetryForegroundService.computeSafeForegroundServiceType(
+            context = context,
+            carActive = true,
+            locationWatchActive = true
+        )
+        // DATA_SYNC is always safely included even before runtime BLUETOOTH_CONNECT or ACCESS_FINE_LOCATION grant
+        assertTrue(
+            (fgsType and android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) != 0
+        )
+
+        val tags = listOf(
+            com.example.overbolt.domain.SavedGeofenceTag(
+                id = "geo_1",
+                label = "Sample Work Lot",
+                role = com.example.overbolt.domain.GeofenceTagRole.WORK,
+                latitude = 42.3314,
+                longitude = -83.0458,
+                radiusMeters = 95
+            )
+        )
+        val raw = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.serializeGeofenceTags(tags)
+        val decoded = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.parseGeofenceTags(raw)
+        assertEquals(1, decoded.size)
+        assertEquals("Sample Work Lot", decoded.first().label)
+        assertEquals(com.example.overbolt.domain.GeofenceTagRole.WORK, decoded.first().role)
+        assertEquals(95, decoded.first().radiusMeters)
+
+        // Verify Null Island (0.0, 0.0) tags are stripped during serialization
+        val withNullIsland = tags + com.example.overbolt.domain.SavedGeofenceTag(
+            id = "geo_bad",
+            label = "Invalid Zero Anchor",
+            role = com.example.overbolt.domain.GeofenceTagRole.CUSTOM,
+            latitude = 0.0,
+            longitude = 0.0,
+            radiusMeters = 85
+        )
+        val filteredDecoded = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.parseGeofenceTags(
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.serializeGeofenceTags(withNullIsland)
+        )
+        assertEquals(1, filteredDecoded.size)
+    }
+
+    @Test
+    fun `Watch bridge supports rapid SO_REUSEADDR port rebind and bundled Gemini Neon Hardware Coach PDF is valid`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. Verify bundled Gemini Neon Live-Camera Hardware Coach PDF and plain-text prompt assets
+        val pdfBytes = context.assets.open("OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach.pdf").use { it.readBytes() }
+        assertTrue("Expected non-trivial PDF size, got ${pdfBytes.size}", pdfBytes.size > 10_000)
+        val pdfHeader = pdfBytes.take(8).toByteArray().decodeToString()
+        assertTrue("Invalid PDF header: $pdfHeader", pdfHeader.startsWith("%PDF-1.4"))
+
+        val promptText = context.assets.open("GEMINI_NEON_LIVE_CAMERA_HARDWARE_PROMPT.txt").bufferedReader().use { it.readText() }
+        assertTrue(promptText.contains("LILYGO T-SIM7670G-S3-Standard"))
+        assertTrue(promptText.contains("GPIO 15"))
+        assertTrue(promptText.contains("ESP-USB"))
+
+        // 2. Verify rapid stop() -> start(samePort) rebind succeeds without BindException
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val port = 18769
+        val token = "rebind-test-token"
+        val server = OverBoltWatchBridgeServer(
+            context = context,
+            scope = scope,
+            telemetryProvider = { BoltLiveTelemetry(displayedSocPercent = 64.5) },
+            latestTripProvider = { null },
+            settingsProvider = { OverBoltSettings(watchBridgeEnabled = true, watchBridgePort = port, watchBridgeToken = token) },
+            onClassifyLatestTrip = {},
+            onTriggerRemoteClimate = {}
+        )
+        try {
+            server.start(port)
+            Thread.sleep(120)
+            assertTrue(runBlocking { server.runLoopbackSelfTest(port, token) }.isSuccess)
+            server.stop()
+            Thread.sleep(60)
+            server.start(port)
+            Thread.sleep(120)
+            val secondPing = runBlocking { server.runLoopbackSelfTest(port, token) }
+            assertTrue("Expected second ping after rapid rebind to succeed: $secondPing", secondPing.isSuccess)
         } finally {
             server.stop()
             scope.cancel()
         }
     }
 }
+

@@ -264,15 +264,23 @@ void triggerBoltUnlock() {
 
 /**
  * BOOT-SAFE OUTPUT INIT (CALL AS THE VERY FIRST LINES OF setup())
+ * Pre-latches ESP32-S3 GPIO output data registers LOW BEFORE enabling OUTPUT drivers so
+ * GPIO 15 (Fob +3.3V) can never emit even a microsecond power-on HIGH glitch!
  */
 void initSafeOutputsFirst() {
+  digitalWrite(PIN_OPTO_CH1_FOB_POWER, LOW); // Pre-latch 0.0V BEFORE pinMode(OUTPUT)
+  digitalWrite(PIN_OPTO_CH2_FOB_LOCK, LOW);
+  digitalWrite(PIN_OPTO_CH3_FOB_START, LOW);
+  digitalWrite(PIN_OPTO_CH4_FOB_UNLOCK, LOW);
+  digitalWrite(PIN_IIWEY_WIFI_OPTO, LOW);
+
   pinMode(PIN_OPTO_CH1_FOB_POWER, OUTPUT);
   pinMode(PIN_OPTO_CH2_FOB_LOCK, OUTPUT);
   pinMode(PIN_OPTO_CH3_FOB_START, OUTPUT);
   pinMode(PIN_OPTO_CH4_FOB_UNLOCK, OUTPUT);
   pinMode(PIN_IIWEY_WIFI_OPTO, OUTPUT);
 
-  digitalWrite(PIN_OPTO_CH1_FOB_POWER, LOW); // 0.0V Idle Hard Lockout immediately on boot
+  digitalWrite(PIN_OPTO_CH1_FOB_POWER, LOW); // Double-assert 0.0V Idle Hard Lockout
   digitalWrite(PIN_OPTO_CH2_FOB_LOCK, LOW);
   digitalWrite(PIN_OPTO_CH3_FOB_START, LOW);
   digitalWrite(PIN_OPTO_CH4_FOB_UNLOCK, LOW);
@@ -403,6 +411,28 @@ void setupRestEndpoints() {
     server.send(200, "application/json", json);
   });
 
+  // 100% READ-ONLY BENCH VERIFICATION ENDPOINT (SAFE FOR MULTIMETER & LIVE CAMERA COACHING)
+  // Never energizes any fob or optocoupler channel; confirms H802 pin map, 0.0V idle state, and ADC.
+  server.on("/api/bench-check", HTTP_GET, []() {
+    sampleH802BatteryState();
+    uint32_t rawAdcMv = (BOARD_BAT_ADC_PIN >= 0) ? analogReadMilliVolts(BOARD_BAT_ADC_PIN) : 0;
+    String json = "{";
+    json += "\"benchReadOnly\":true,";
+    json += "\"fobIdleZeroVoltsVerified\":" + String(!fobPowerEnergized ? "true" : "false") + ",";
+    json += "\"gpio15FobPowerPin\":" + String(PIN_OPTO_CH1_FOB_POWER) + ",";
+    json += "\"gpio16LockOptoPin\":" + String(PIN_OPTO_CH2_FOB_LOCK) + ",";
+    json += "\"gpio35StartOptoPin\":" + String(PIN_OPTO_CH3_FOB_START) + ",";
+    json += "\"gpio36UnlockOptoPin\":" + String(PIN_OPTO_CH4_FOB_UNLOCK) + ",";
+    json += "\"gpio38IiweyWakePin\":" + String(PIN_IIWEY_WIFI_OPTO) + ",";
+    json += "\"gpio8RawAdcMv\":" + String(rawAdcMv) + ",";
+    json += "\"molicelEstimatedVolts\":" + String(lastMolicelVolts, 2) + ",";
+    json += "\"watchdogCapMs\":" + String(FOB_MAX_POWER_MS) + ",";
+    json += "\"loanerCapMs\":" + String(LOANER_WINDOW_MS) + ",";
+    json += "\"checklist\":\"Verify: (1) All 4 yellow PC817 jumpers REMOVED, (2) Fob CR2032 REMOVED, (3) GPIO15 reads 0.00V DC at idle\"";
+    json += "}";
+    server.send(200, "application/json", json);
+  });
+
   server.on("/api/lock", HTTP_POST, []() {
     if (!isAuthorizedRequest()) return;
     if (fobHardLockout) {
@@ -518,16 +548,22 @@ void setup() {
   Serial1.begin(115200, SERIAL_8N1, MODEM_RX_PIN, MODEM_TX_PIN);
   initModemPowerH802();
 
+  sampleH802BatteryState();
+  Serial.println("[OverBolt BENCH] H802 Pinout: GPIO15=Fob+3.3V(0.0V idle), GPIO16=LOCK, GPIO35=START, GPIO36=UNLOCK, GPIO38=IIWEY");
+
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   bool wifiUp = connectPreferredWifi(HOME_WIFI_SSID, HOME_WIFI_PASS, 8000) ||
                 connectPreferredWifi(WORK_WIFI_SSID, WORK_WIFI_PASS, 8000);
+
+  // Always initialize REST endpoints once so late Wi-Fi connections or router reboots work seamlessly
+  setupRestEndpoints();
 
   if (wifiUp) {
     Serial.print("[OverBolt T-SIM7670G] Connected to Zero-Cost Wi-Fi! IP: ");
     Serial.println(WiFi.localIP());
-    setupRestEndpoints();
   } else {
-    Serial.println("[OverBolt T-SIM7670G] Away from Home/Work Wi-Fi — 1NCE SIM7670G LTE Cat-1 telemetry standby.");
+    Serial.println("[OverBolt T-SIM7670G] Away from Home/Work Wi-Fi — 1NCE SIM7670G LTE Cat-1 telemetry standby (HTTP server armed for auto-reconnect).");
   }
 }
 
@@ -550,6 +586,15 @@ void loop() {
     blizzardCycle2Pending = false;
     Serial.println("[OverBolt BLIZZARD] Executing 2-Cycle Defrost Cycle #2 now!");
     triggerBoltRemoteClimateStart();
+  }
+
+  // 4. Non-blocking Wi-Fi auto-recovery every 30s when idle (never blocks active fob watchdog!)
+  static unsigned long lastWifiRetryMs = 0UL;
+  if (!fobPowerEnergized && WiFi.status() != WL_CONNECTED && (millis() - lastWifiRetryMs >= 30000UL)) {
+    lastWifiRetryMs = millis();
+    if (!String(HOME_WIFI_SSID).startsWith("YOUR_")) {
+      WiFi.reconnect();
+    }
   }
 
   if (WiFi.status() == WL_CONNECTED) {

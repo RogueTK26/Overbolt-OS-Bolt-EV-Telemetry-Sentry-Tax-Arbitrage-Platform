@@ -24,17 +24,17 @@ import java.util.Locale
 
 /**
  * =========================================================================================
- * FLSA PRE-SHIFT AUDIT & PRIVATE CUSTODY EVIDENCE VAULT CARD (100% PII-FREE OPEN SOURCE)
+ * FLSA PRE-SHIFT TIMEWARP AUDIT & PRIVATE OVERNIGHT CUSTODY VAULT (TRIPS SCREEN SECTION)
  * =========================================================================================
  *
- * BEGINNER EXPLANATION:
- * Modular UI card rendered inside the Vault tab (`VaultAndImporterScreen.kt`). Keeps all
- * personal details strictly off GitHub by loading user wage rates from local DataStore and
- * private custody calendars from local JSON files imported through Android's zero-permission
- * Storage Access Framework (SAF).
+ * Rendered at the bottom of the Trips screen (`TripsLedgerScreen.kt`) right alongside the
+ * Watch Connectivity & Data Receipt block so daily commuting, workplace T0/T1/T2..T4 shift
+ * audits, and overnight residence confirmations live together in one unified driver ledger.
+ * Keeps all personal details strictly off GitHub by loading user wage rates from local DataStore
+ * and private custody calendars from local JSON files via zero-permission Android SAF.
  */
 @Composable
-fun FlsaAndCustodyVaultCard(
+fun TripsTimewarpAndOvernightSection(
     viewModel: OverBoltViewModel,
     onOpenWatchSimulator: () -> Unit,
     modifier: Modifier = Modifier
@@ -44,10 +44,8 @@ fun FlsaAndCustodyVaultCard(
     val dist by viewModel.empiricalTimewarpDistribution.collectAsStateWithLifecycle()
     val custodyRecords by viewModel.custodyDayRecords.collectAsStateWithLifecycle()
     val custodySummaries by viewModel.custodyYearSummaries.collectAsStateWithLifecycle()
-    val dryRunReport by viewModel.dryRunImportReport.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
-    // Zero-permission SAF launchers for importing private custody JSON, Schema v2.0 bundles & MRE 902(14) PDF
     val custodyJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.importPrivateCustodyJsonUri(it) }
     }
@@ -55,19 +53,6 @@ fun FlsaAndCustodyVaultCard(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         uri?.let { viewModel.exportSampleCustodyTemplateUri(it) }
-    }
-    val masterBundleExporter = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        uri?.let { viewModel.exportMasterBundleV2Uri(it) }
-    }
-    val masterBundleDryRunPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.dryRunValidateMasterBundleUri(it) }
-    }
-    val mre90214PdfSaver = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri ->
-        uri?.let { viewModel.exportMre90214PdfUri(it) }
     }
 
     val firewallGates = remember(settings.timingFirewallChecklistJson) {
@@ -83,7 +68,6 @@ fun FlsaAndCustodyVaultCard(
         mutableStateOf(String.format(Locale.US, "%.2f", settings.flsaShiftDiffRateUsd))
     }
 
-    // Quick manual custody day entry fields
     val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
     var manualDateDraft by remember { mutableStateOf(todayIso) }
     var manualCustodian by remember { mutableStateOf("PARENT_A") }
@@ -94,7 +78,7 @@ fun FlsaAndCustodyVaultCard(
     var hadMedicalFlag by remember { mutableStateOf(false) }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().testTag("trips_timewarp_overnight_section"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. FLSA PRE-SHIFT TIMEWARP & CHARGEPOINT WAGE AUDIT VAULT
@@ -251,7 +235,7 @@ fun FlsaAndCustodyVaultCard(
             }
         }
 
-        // 2. GENERIC PRIVATE CUSTODY & OVERNIGHT EVIDENCE VAULT (LOCAL JSON IMPORT ONLY)
+        // 2. GENERIC PRIVATE CUSTODY & OVERNIGHT EVIDENCE VAULT (LOCAL JSON IMPORT + GEOFENCE AUTO-STAMP)
         CockpitCard(borderColor = BoltElectricCyan.copy(alpha = 0.6f)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -270,7 +254,7 @@ fun FlsaAndCustodyVaultCard(
             }
 
             Text(
-                text = "Open-source privacy guarantee: zero personal names, addresses, or schedules are bundled in code. Import your private local JSON calendar or log verified daily entries directly into Room SQLite.",
+                text = "Open-source privacy guarantee: zero personal names, addresses, or schedules are bundled in code. Import your private local JSON calendar, let Overnight Geofence Tags auto-stamp evening arrivals, or log verified daily entries directly into Room SQLite.",
                 style = MaterialTheme.typography.bodySmall,
                 color = CockpitTextSecondary
             )
@@ -406,98 +390,7 @@ fun FlsaAndCustodyVaultCard(
             }
         }
 
-        // 3. UNIVERSAL SCHEMA v2.0.0 MASTER BUNDLE (DRY-RUN IMPORT/EXPORT) & MRE 902(14) PDF
-        CockpitCard(borderColor = RegenEmerald.copy(alpha = 0.65f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Schema v2.0.0 Master Bundle & MRE 902(14) PDF", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "SHA-256 signed full-vault export, safe dry-run import & self-authenticating court PDF",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CockpitTextSecondary
-                    )
-                }
-                Icon(Icons.Default.PictureAsPdf, contentDescription = "Certified Evidence PDF", tint = RegenEmerald)
-            }
-
-            Button(
-                onClick = { mre90214PdfSaver.launch("OverBolt_MRE90214_Certified_Exhibit.pdf") },
-                enabled = !isBusy,
-                colors = ButtonDefaults.buttonColors(containerColor = RegenEmerald, contentColor = CarbonObsidian),
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_mre90214_pdf_btn")
-            ) {
-                Icon(Icons.Default.Verified, contentDescription = "Export Certified PDF", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Export MRE 902(14) SHA-256 Evidence PDF")
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { masterBundleExporter.launch("OverBolt_MasterVault_v2.overbolt.json") },
-                    enabled = !isBusy,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("export_v2_bundle_btn")
-                ) {
-                    Text("Export v2.0 JSON", maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = { masterBundleDryRunPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                    enabled = !isBusy,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("dry_run_import_v2_btn")
-                ) {
-                    Text("Dry-Run Import", maxLines = 1)
-                }
-            }
-
-            // Dry-Run Preview Confirmation Panel (zero Room writes until user explicitly commits!)
-            dryRunReport?.let { rep ->
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = ElevatedGunmetal,
-                    border = BorderStroke(
-                        1.dp,
-                        if (rep.signatureStatus == "VERIFIED") RegenEmerald else ThermalAmber
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "DRY-RUN PREVIEW • Schema ${rep.schemaVersionDetected} • Signature: ${rep.signatureStatus}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (rep.signatureStatus == "VERIFIED") RegenEmerald else ThermalAmber
-                        )
-                        Text(
-                            text = "Ready to commit: ${rep.tripsReady} trips • ${rep.chargeSessionsReady} charges • ${rep.shiftAuditsReady} FLSA shifts • ${rep.custodyDaysReady} custody days • Baseline: ${if (rep.hasVehicleBaseline) "YES" else "NO"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CockpitTextPrimary
-                        )
-                        rep.warnings.take(3).forEach { w ->
-                            Text("Warning: $w", style = MaterialTheme.typography.labelSmall, color = ThermalAmber)
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { viewModel.commitPendingMasterBundleImport() },
-                                enabled = rep.parsedBundle != null && !isBusy,
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("commit_v2_import_btn")
-                            ) {
-                                Text("Commit to Room")
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.clearDryRunImportReport() },
-                                modifier = Modifier.weight(0.7f).height(48.dp).testTag("cancel_v2_import_btn")
-                            ) {
-                                Text("Cancel")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. GENERIC MULTI-GATE TIMING FIREWALL CHECKLIST (100% USER-CONFIGURABLE, ZERO PII)
+        // 3. GENERIC MULTI-GATE TIMING FIREWALL CHECKLIST (100% USER-CONFIGURABLE, ZERO PII)
         CockpitCard(borderColor = HairlineSlateBorder) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -566,6 +459,126 @@ fun FlsaAndCustodyVaultCard(
                     modifier = Modifier.height(52.dp).testTag("firewall_add_gate_btn")
                 ) {
                     Text("Add")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * =========================================================================================
+ * UNIVERSAL SCHEMA v2.0.0 MASTER BUNDLE & MRE 902(14) CERTIFIED PDF CARD (VAULT TAB)
+ * =========================================================================================
+ */
+@Composable
+fun MasterBundleAndMrePdfCard(
+    viewModel: OverBoltViewModel,
+    modifier: Modifier = Modifier
+) {
+    val dryRunReport by viewModel.dryRunImportReport.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+
+    val masterBundleExporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        uri?.let { viewModel.exportMasterBundleV2Uri(it) }
+    }
+    val masterBundleDryRunPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.dryRunValidateMasterBundleUri(it) }
+    }
+    val mre90214PdfSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        uri?.let { viewModel.exportMre90214PdfUri(it) }
+    }
+
+    CockpitCard(
+        borderColor = RegenEmerald.copy(alpha = 0.65f),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Schema v2.0.0 Master Bundle & MRE 902(14) PDF", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "SHA-256 signed full-vault export, safe dry-run import & self-authenticating court PDF",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CockpitTextSecondary
+                )
+            }
+            Icon(Icons.Default.PictureAsPdf, contentDescription = "Certified Evidence PDF", tint = RegenEmerald)
+        }
+
+        Button(
+            onClick = { mre90214PdfSaver.launch("OverBolt_MRE90214_Certified_Exhibit.pdf") },
+            enabled = !isBusy,
+            colors = ButtonDefaults.buttonColors(containerColor = RegenEmerald, contentColor = CarbonObsidian),
+            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("export_mre90214_pdf_btn")
+        ) {
+            Icon(Icons.Default.Verified, contentDescription = "Export Certified PDF", modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Export MRE 902(14) SHA-256 Evidence PDF")
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { masterBundleExporter.launch("OverBolt_MasterVault_v2.overbolt.json") },
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f).height(48.dp).testTag("export_v2_bundle_btn")
+            ) {
+                Text("Export v2.0 JSON", maxLines = 1)
+            }
+            FilledTonalButton(
+                onClick = { masterBundleDryRunPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                enabled = !isBusy,
+                modifier = Modifier.weight(1f).height(48.dp).testTag("dry_run_import_v2_btn")
+            ) {
+                Text("Dry-Run Import", maxLines = 1)
+            }
+        }
+
+        dryRunReport?.let { rep ->
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = ElevatedGunmetal,
+                border = BorderStroke(
+                    1.dp,
+                    if (rep.signatureStatus == "VERIFIED") RegenEmerald else ThermalAmber
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "DRY-RUN PREVIEW • Schema ${rep.schemaVersionDetected} • Signature: ${rep.signatureStatus}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (rep.signatureStatus == "VERIFIED") RegenEmerald else ThermalAmber
+                    )
+                    Text(
+                        text = "Ready to commit: ${rep.tripsReady} trips • ${rep.chargeSessionsReady} charges • ${rep.shiftAuditsReady} FLSA shifts • ${rep.custodyDaysReady} custody days • Baseline: ${if (rep.hasVehicleBaseline) "YES" else "NO"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CockpitTextPrimary
+                    )
+                    rep.warnings.take(3).forEach { w ->
+                        Text("Warning: $w", style = MaterialTheme.typography.labelSmall, color = ThermalAmber)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.commitPendingMasterBundleImport() },
+                            enabled = rep.parsedBundle != null && !isBusy,
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("commit_v2_import_btn")
+                        ) {
+                            Text("Commit to Room")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.clearDryRunImportReport() },
+                            modifier = Modifier.weight(0.7f).height(48.dp).testTag("cancel_v2_import_btn")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
                 }
             }
         }

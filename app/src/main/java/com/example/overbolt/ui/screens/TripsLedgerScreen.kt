@@ -21,8 +21,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.overbolt.data.local.TripClassification
 import com.example.overbolt.data.local.TripEntity
 import com.example.overbolt.ui.OverBoltViewModel
+import com.example.overbolt.ui.components.BackgroundAutoTripAndGeofenceCard
 import com.example.overbolt.ui.components.CockpitCard
 import com.example.overbolt.ui.components.TelemetryStatTile
+import com.example.overbolt.ui.components.TripsTimewarpAndOvernightSection
+import com.example.overbolt.ui.components.WatchConnectivityAndReceiptCard
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,6 +39,7 @@ import java.util.Locale
 @Composable
 fun TripsLedgerScreen(
     viewModel: OverBoltViewModel,
+    onOpenWatchSimulator: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val trips by viewModel.trips.collectAsStateWithLifecycle()
@@ -134,6 +138,11 @@ fun TripsLedgerScreen(
                 }
             }
 
+            // Low-Power Background Auto-Trip & Geofence Tag Watcher
+            item {
+                BackgroundAutoTripAndGeofenceCard(viewModel = viewModel)
+            }
+
             // Filter Pills — horizontally scrollable so every chip stays crisp on one line
             item {
                 Row(
@@ -198,6 +207,35 @@ fun TripsLedgerScreen(
                         onDelete = { viewModel.deleteTrip(trip) }
                     )
                 }
+            }
+
+            // BOTTOM OF TRIPS SCREEN: Watch Connectivity & Data Receipt + Timewarp Audit + Overnight Vault
+            item {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Watch Data Link, Shift Timewarp & Overnight Vault",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = BoltElectricCyan
+                )
+                Text(
+                    text = "Verify Amazfit Balance 2 packet receipts, audit workplace T0–T4 pre-shift logins, and manage SHA-256 overnight custody records.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CockpitTextSecondary
+                )
+            }
+
+            item {
+                WatchConnectivityAndReceiptCard(
+                    viewModel = viewModel,
+                    onOpenWatchSimulator = onOpenWatchSimulator
+                )
+            }
+
+            item {
+                TripsTimewarpAndOvernightSection(
+                    viewModel = viewModel,
+                    onOpenWatchSimulator = onOpenWatchSimulator
+                )
             }
         }
 
@@ -348,8 +386,8 @@ private fun TripAuditCard(
                 OutlinedButton(
                     onClick = onVerifyRoute,
                     enabled = !isDrivingLocked,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("verify_route_${trip.id}")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("verify_route_${trip.id}")
                 ) {
                     Icon(Icons.Default.AltRoute, contentDescription = "Verify Route Distance", modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
@@ -360,8 +398,8 @@ private fun TripAuditCard(
                         TextButton(
                             onClick = { onReclassify(cls) },
                             enabled = !isDrivingLocked,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("trip_${trip.id}_to_${cls.name.lowercase()}")
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("trip_${trip.id}_to_${cls.name.lowercase()}")
                         ) {
                             Text("Set ${cls.name.lowercase().replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }

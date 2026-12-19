@@ -261,4 +261,158 @@ class ExampleUnitTest {
         )
         assertEquals(69.09, miles, 0.25)
     }
+
+    @Test
+    fun `Geofence tags match radii, match car BT, and enforce IRS Pub 463 commute rules`() {
+        val homeTag = com.example.overbolt.domain.SavedGeofenceTag(
+            id = "geo_home",
+            label = "Sample Residence",
+            role = com.example.overbolt.domain.GeofenceTagRole.OVERNIGHT_HOME,
+            latitude = 42.3000,
+            longitude = -83.1000,
+            radiusMeters = 90
+        )
+        val workTag = com.example.overbolt.domain.SavedGeofenceTag(
+            id = "geo_work",
+            label = "Sample Workplace",
+            role = com.example.overbolt.domain.GeofenceTagRole.WORK,
+            latitude = 42.4000,
+            longitude = -83.2000,
+            radiusMeters = 100
+        )
+        val clientStop = com.example.overbolt.domain.SavedGeofenceTag(
+            id = "geo_client",
+            label = "Sample Client Site",
+            role = com.example.overbolt.domain.GeofenceTagRole.CUSTOM,
+            latitude = 42.4500,
+            longitude = -83.2500,
+            radiusMeters = 80
+        )
+        val parsed = listOf(homeTag, workTag, clientStop)
+
+        // Exact hit inside 100m of workTag vs outside all radii
+        val matchedWork = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.findMatchingGeofence(
+            42.4002,
+            -83.2002,
+            parsed
+        )
+        assertNotNull(matchedWork)
+        assertEquals("geo_work", matchedWork?.id)
+        assertNull(
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.findMatchingGeofence(
+                42.3500,
+                -83.1500,
+                parsed
+            )
+        )
+
+        // Bluetooth car / Vgate adapter matching
+        val btSettings = OverBoltSettings(
+            vgateMacAddress = "AA:11:22:33:44:55",
+            carBluetoothTriggerNamesCsv = "Bolt,Chevrolet,MyLink,Android-Vlink,IOS-Vlink,AAWireless"
+        )
+        assertTrue(
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.matchesCarOrVgateBluetooth(
+                deviceName = "Chevrolet MyLink",
+                macAddress = "99:88:77:66:55:44",
+                settings = btSettings
+            )
+        )
+        assertTrue(
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.matchesCarOrVgateBluetooth(
+                deviceName = "",
+                macAddress = "aa:11:22:33:44:55",
+                settings = btSettings
+            )
+        )
+        assertFalse(
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.matchesCarOrVgateBluetooth(
+                deviceName = "Pixel Buds Pro",
+                macAddress = "11:22:33:44:55:66",
+                settings = btSettings
+            )
+        )
+
+        // IRS Pub 463 Home Office Commuting Rules
+        assertEquals(
+            TripClassification.COMMUTE,
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.resolveAutoTripClassification(
+                startTag = homeTag,
+                endTag = workTag,
+                homeOfficeQualified = false,
+                fallback = TripClassification.BUSINESS
+            )
+        )
+        assertEquals(
+            TripClassification.BUSINESS,
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.resolveAutoTripClassification(
+                startTag = homeTag,
+                endTag = workTag,
+                homeOfficeQualified = true,
+                fallback = TripClassification.PERSONAL
+            )
+        )
+        assertEquals(
+            TripClassification.BUSINESS,
+            com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.resolveAutoTripClassification(
+                startTag = workTag,
+                endTag = clientStop,
+                homeOfficeQualified = false,
+                fallback = TripClassification.PERSONAL
+            )
+        )
+    }
+
+    @Test
+    fun `Geofence coordinate validation rejects Null Island and upsert deduplicates label-role pairs`() {
+        assertFalse(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(0.0, 0.0))
+        assertFalse(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(0.00005, -0.00004))
+        assertFalse(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(Double.NaN, -83.0))
+        assertFalse(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(91.5, -83.0))
+        assertFalse(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(42.3, -181.0))
+        assertTrue(com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.isValidCoordinate(42.3314, -83.0458))
+
+        val initial = listOf(
+            com.example.overbolt.domain.SavedGeofenceTag(
+                id = "geo_work_orig",
+                label = "Sample Workplace",
+                role = com.example.overbolt.domain.GeofenceTagRole.WORK,
+                latitude = 42.3000,
+                longitude = -83.1000,
+                radiusMeters = 85
+            )
+        )
+        // Re-pinning same label (different case/whitespace) + same role updates coordinates & radius in-place without duplicating
+        val repinned = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.upsertGeofenceTag(
+            existing = initial,
+            newTag = com.example.overbolt.domain.SavedGeofenceTag(
+                id = "geo_work_new_id",
+                label = "  sample workplace ",
+                role = com.example.overbolt.domain.GeofenceTagRole.WORK,
+                latitude = 42.3055,
+                longitude = -83.1055,
+                radiusMeters = 120
+            )
+        )
+        assertEquals(1, repinned.size)
+        assertEquals("geo_work_orig", repinned.first().id)
+        assertEquals("sample workplace", repinned.first().label)
+        assertEquals(120, repinned.first().radiusMeters)
+        assertEquals(42.3055, repinned.first().latitude, 0.0001)
+
+        // Different role with same label appends cleanly as a separate tag
+        val withCharger = com.example.overbolt.domain.AutoTripAndGeofenceCoordinator.upsertGeofenceTag(
+            existing = repinned,
+            newTag = com.example.overbolt.domain.SavedGeofenceTag(
+                id = "geo_charger_1",
+                label = "Sample Workplace",
+                role = com.example.overbolt.domain.GeofenceTagRole.CHARGER,
+                latitude = 42.3056,
+                longitude = -83.1056,
+                radiusMeters = 50
+            )
+        )
+        assertEquals(2, withCharger.size)
+    }
 }
+

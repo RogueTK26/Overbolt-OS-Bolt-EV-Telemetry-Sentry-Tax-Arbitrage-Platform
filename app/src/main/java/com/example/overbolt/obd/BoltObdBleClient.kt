@@ -238,6 +238,22 @@ class BoltObdBleClient(
         return true
     }
 
+    /** Resets live active-trip distance, energy, and regen sample counters when a trip is persisted. */
+    fun resetActiveTripAccumulators() {
+        val cur = _telemetry.value
+        _telemetry.value = cur.copy(
+            isTripActive = false,
+            activeTripMiles = 0.0,
+            activeTripNetKwh = 0.0,
+            activeTripRegenKwh = 0.0,
+            activeTripFrictionSamples = 0,
+            activeTripRegenSamples = 0,
+            activeTripStartOdometer = cur.odometerMiles,
+            activeTripStartSoc = cur.displayedSocPercent,
+            activeTripStartEpochMs = 0L
+        )
+    }
+
     private val bluetoothAdapter: BluetoothAdapter? by lazy {
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         manager?.adapter
@@ -1325,6 +1341,75 @@ class BoltObdBleClient(
                 val finalTpms = polledTpms ?: cur.rawTpmsPsi
                 val pluggedIn = finalAcWallV > 80.0 || finalPilotA > 0 || finalTotalKw < -6.0
 
+                val nowEpochMs = System.currentTimeMillis()
+                val dtHours = if (cur.lastUpdatedEpochMs > 0L) {
+                    ((nowEpochMs - cur.lastUpdatedEpochMs).coerceIn(0L, 15_000L)) / 3_600_000.0
+                } else {
+                    0.0
+                }
+
+                // Live Active-Trip & Regen Capture Integration on Real 2021 Bolt EV CAN Bus
+                val isDrivingOrInGear = !pluggedIn && (finalSpeed > 1.5 || (finalGear != "P" && finalGear.isNotBlank()))
+                val tripNowActive = cur.isTripActive || isDrivingOrInGear
+                val tripStartEpoch = when {
+                    !tripNowActive -> 0L
+                    cur.activeTripStartEpochMs > 0L -> cur.activeTripStartEpochMs
+                    else -> nowEpochMs
+                }
+                val tripStartOdo = when {
+                    !tripNowActive -> 0.0
+                    cur.activeTripStartOdometer > 0.0 -> cur.activeTripStartOdometer
+                    finalOdo > 0.0 -> finalOdo
+                    else -> 0.0
+                }
+                val tripStartSoc = when {
+                    !tripNowActive -> 0.0
+                    cur.activeTripStartSoc > 0.0 -> cur.activeTripStartSoc
+                    else -> finalDispSoc
+                }
+                val integratedMiles = if (tripNowActive) {
+                    val speedIntegrated = cur.activeTripMiles + (finalSpeed * dtHours)
+                    if (tripStartOdo > 0.0 && finalOdo >= tripStartOdo) {
+                        max(speedIntegrated, finalOdo - tripStartOdo)
+                    } else {
+                        speedIntegrated
+                    }
+                } else {
+                    0.0
+                }
+                val stepKwh = finalTotalKw * dtHours
+                val nextNetKwh = if (tripNowActive) {
+                    (cur.activeTripNetKwh + stepKwh).coerceAtLeast(0.0)
+                } else {
+                    0.0
+                }
+                val nextRegenKwh = if (tripNowActive && stepKwh < 0.0 && !pluggedIn) {
+                    cur.activeTripRegenKwh + abs(stepKwh)
+                } else if (tripNowActive) {
+                    cur.activeTripRegenKwh
+                } else {
+                    0.0
+                }
+                val nextRegenSamples = if (tripNowActive && !pluggedIn && finalTotalKw < -1.5 && finalBrake < 25.0) {
+                    cur.activeTripRegenSamples + 1
+                } else if (tripNowActive) {
+                    cur.activeTripRegenSamples
+                } else {
+                    0
+                }
+                val nextFrictionSamples = if (tripNowActive && !pluggedIn && finalSpeed > 2.0 && finalBrake >= 35.0) {
+                    cur.activeTripFrictionSamples + 1
+                } else if (tripNowActive) {
+                    cur.activeTripFrictionSamples
+                } else {
+                    0
+                }
+                val updatedRollingEff = if (integratedMiles >= 0.5 && nextNetKwh >= 0.08) {
+                    (integratedMiles / nextNetKwh).coerceIn(1.5, 7.5)
+                } else {
+                    cur.recent5MiEfficiency
+                }
+
                 val liveSummary = buildString {
                     append("Live CAN ($versionLabel)")
                     if (finalRawSoc > 0.0) append(" • SoC ${String.format(Locale.US, "%.1f", finalRawSoc)}%")
@@ -1367,7 +1452,17 @@ class BoltObdBleClient(
                     becmLifetimeDcfcKwh = lifetimeDcfc ?: cur.becmLifetimeDcfcKwh,
                     becmLifetimeDischargedKwh = lifetimeDisch ?: cur.becmLifetimeDischargedKwh,
                     becmLifetimeRegenKwh = lifetimeRegen ?: cur.becmLifetimeRegenKwh,
-                    lastUpdatedEpochMs = System.currentTimeMillis()
+                    isTripActive = tripNowActive,
+                    activeTripMiles = integratedMiles,
+                    activeTripNetKwh = nextNetKwh,
+                    activeTripRegenKwh = nextRegenKwh,
+                    activeTripRegenSamples = nextRegenSamples,
+                    activeTripFrictionSamples = nextFrictionSamples,
+                    activeTripStartOdometer = tripStartOdo,
+                    activeTripStartSoc = tripStartSoc,
+                    activeTripStartEpochMs = tripStartEpoch,
+                    recent5MiEfficiency = updatedRollingEff,
+                    lastUpdatedEpochMs = nowEpochMs
                 )
 
                 if (cycleCount % 15 == 0) {

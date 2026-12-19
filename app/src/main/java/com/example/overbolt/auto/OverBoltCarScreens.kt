@@ -256,7 +256,9 @@ class OverBoltAutoTripsScreen(carContext: CarContext) : Screen(carContext), Defa
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
                 val miles = trip.verifiedDistanceMiles ?: trip.rawDistanceMiles
-                val rate = database.dao().getTaxRuleForYear(trip.taxYear)?.businessRatePerMile ?: 0.725
+                val isoDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(trip.startTimeEpochMs))
+                val rule = database.dao().getTaxRuleForDate(isoDate) ?: database.dao().getTaxRuleForYear(trip.taxYear)
+                val rate = rule?.businessRatePerMile ?: 0.725
                 val newIrs = if (nextClass == TripClassification.BUSINESS) miles * rate else 0.0
                 val newArb = newIrs - trip.paidElectricityCostUsd
                 database.dao().updateTrip(

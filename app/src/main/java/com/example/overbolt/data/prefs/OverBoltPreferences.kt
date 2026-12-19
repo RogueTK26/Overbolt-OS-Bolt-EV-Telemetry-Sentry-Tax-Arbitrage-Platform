@@ -110,11 +110,16 @@ data class OverBoltSettings(
     val aacThenItem: String = "Home",
     val timingFirewallChecklistJson: String = "[]",
 
-    // v2.1 Absorbed MileTrack Offline / MileAudit Pro Settings
+    // v2.1 Absorbed MileTrack Offline / MileAudit Pro Settings & Low-Power Background Auto-Trip
     val gracePeriodMinutes: Int = 5,
     val ocrMatchBufferMinutes: Int = 45,
     val homeOfficeQualified: Boolean = false,
     val googleRoadsApiKey: String = "",
+    val autoBackgroundTripEnabled: Boolean = true,
+    val autoConnectVgateOnCarBt: Boolean = true,
+    val autoStampOvernightGeofence: Boolean = true,
+    val carBluetoothTriggerNamesCsv: String = "Bolt,Chevrolet,MyLink,Android-Vlink,IOS-Vlink,AAWireless",
+    val savedGeofenceTagsJson: String = "[]",
 
     // =====================================================================================
     // GLOBAL HIGH-BANDWIDTH DATA MODE (Unlimited SIM e.g. Mint Mobile Priority Cap)
@@ -280,11 +285,16 @@ class OverBoltPreferences(private val context: Context) {
         val AAC_THEN_ITEM = stringPreferencesKey("aac_then_item")
         val TIMING_FIREWALL_JSON = stringPreferencesKey("timing_firewall_json")
 
-        // Absorbed MileTrack Offline / MileAudit Pro Keys
+        // Absorbed MileTrack Offline / MileAudit Pro & Low-Power Auto-Trip Keys
         val GRACE_PERIOD_MINUTES = intPreferencesKey("grace_period_minutes")
         val OCR_MATCH_BUFFER_MINUTES = intPreferencesKey("ocr_match_buffer_minutes")
         val HOME_OFFICE_QUALIFIED = booleanPreferencesKey("home_office_qualified")
         val GOOGLE_ROADS_API_KEY = stringPreferencesKey("google_roads_api_key")
+        val AUTO_BG_TRIP_ENABLED = booleanPreferencesKey("auto_bg_trip_enabled")
+        val AUTO_CONNECT_VGATE_BT = booleanPreferencesKey("auto_connect_vgate_bt")
+        val AUTO_STAMP_OVERNIGHT_GEO = booleanPreferencesKey("auto_stamp_overnight_geo")
+        val CAR_BT_TRIGGERS_CSV = stringPreferencesKey("car_bt_triggers_csv")
+        val SAVED_GEOFENCE_TAGS_JSON = stringPreferencesKey("saved_geofence_tags_json")
 
         // Global High-Bandwidth Data Mode
         val HIGH_BW_ENABLED = booleanPreferencesKey("high_bw_enabled")
@@ -426,6 +436,12 @@ class OverBoltPreferences(private val context: Context) {
         ocrMatchBufferMinutes = prefs[Keys.OCR_MATCH_BUFFER_MINUTES] ?: 45,
         homeOfficeQualified = prefs[Keys.HOME_OFFICE_QUALIFIED] ?: false,
         googleRoadsApiKey = prefs[Keys.GOOGLE_ROADS_API_KEY] ?: "",
+        autoBackgroundTripEnabled = prefs[Keys.AUTO_BG_TRIP_ENABLED] ?: true,
+        autoConnectVgateOnCarBt = prefs[Keys.AUTO_CONNECT_VGATE_BT] ?: true,
+        autoStampOvernightGeofence = prefs[Keys.AUTO_STAMP_OVERNIGHT_GEO] ?: true,
+        carBluetoothTriggerNamesCsv = prefs[Keys.CAR_BT_TRIGGERS_CSV]
+            ?: "Bolt,Chevrolet,MyLink,Android-Vlink,IOS-Vlink,AAWireless",
+        savedGeofenceTagsJson = prefs[Keys.SAVED_GEOFENCE_TAGS_JSON] ?: "[]",
         highBandwidthModeEnabled = prefs[Keys.HIGH_BW_ENABLED] ?: false,
         monthlyPriorityCapGb = prefs[Keys.HIGH_BW_CAP_GB] ?: 40.0,
         softThrottlePercent = prefs[Keys.HIGH_BW_SOFT_THROTTLE] ?: 85,
@@ -563,6 +579,12 @@ class OverBoltPreferences(private val context: Context) {
             prefs[Keys.OCR_MATCH_BUFFER_MINUTES] = updated.ocrMatchBufferMinutes.coerceIn(5, 240)
             prefs[Keys.HOME_OFFICE_QUALIFIED] = updated.homeOfficeQualified
             prefs[Keys.GOOGLE_ROADS_API_KEY] = updated.googleRoadsApiKey.trim()
+            prefs[Keys.AUTO_BG_TRIP_ENABLED] = updated.autoBackgroundTripEnabled
+            prefs[Keys.AUTO_CONNECT_VGATE_BT] = updated.autoConnectVgateOnCarBt
+            prefs[Keys.AUTO_STAMP_OVERNIGHT_GEO] = updated.autoStampOvernightGeofence
+            prefs[Keys.CAR_BT_TRIGGERS_CSV] = updated.carBluetoothTriggerNamesCsv.trim()
+                .ifBlank { "Bolt,Chevrolet,MyLink,Android-Vlink,IOS-Vlink,AAWireless" }
+            prefs[Keys.SAVED_GEOFENCE_TAGS_JSON] = updated.savedGeofenceTagsJson.ifBlank { "[]" }
 
             prefs[Keys.HIGH_BW_ENABLED] = updated.highBandwidthModeEnabled
             prefs[Keys.HIGH_BW_CAP_GB] = updated.monthlyPriorityCapGb.coerceIn(1.0, 500.0)

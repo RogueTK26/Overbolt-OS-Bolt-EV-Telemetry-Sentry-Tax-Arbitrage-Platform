@@ -12,11 +12,16 @@ import com.example.overbolt.data.local.*
 import com.example.overbolt.data.prefs.OverBoltPreferences
 import com.example.overbolt.data.prefs.OverBoltSettings
 import com.example.overbolt.data.repository.OverBoltRepository
+import com.example.overbolt.domain.AutoTripAndGeofenceCoordinator
+import com.example.overbolt.domain.AutoTripDaemonPhase
+import com.example.overbolt.domain.AutoTripLiveState
 import com.example.overbolt.domain.CustodyAndTimewarpBackfillEngine
 import com.example.overbolt.domain.FifoEnergyAndTaxArbitrageEngine
+import com.example.overbolt.domain.GeofenceTagRole
 import com.example.overbolt.domain.OverBoltDriverSafetyAndCareEngine
 import com.example.overbolt.domain.PotholeHitEvent
 import com.example.overbolt.domain.PotholeZAxisSensorMonitor
+import com.example.overbolt.domain.SavedGeofenceTag
 import com.example.overbolt.domain.TimingFirewallGateItem
 import com.example.overbolt.export.MechanicLookupProvider
 import com.example.overbolt.export.MechanicSpecialty
@@ -37,6 +42,7 @@ import com.example.overbolt.profiles.HardwareProfilePreset
 import com.example.overbolt.profiles.OverBoltHardwareProfile
 import com.example.overbolt.watch.ArmedShiftState
 import com.example.overbolt.watch.OverBoltWatchBridgeServer
+import com.example.overbolt.watch.WatchConnectivityStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -262,7 +268,86 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
     val watchBridgeRunning: StateFlow<Boolean> = watchBridgeServer.isRunning
     val lastWatchSyncMs: StateFlow<Long> = watchBridgeServer.lastWatchSyncMs
     val armedShiftState: StateFlow<ArmedShiftState> = watchBridgeServer.armedShiftState
+    val watchConnectivityStatus: StateFlow<WatchConnectivityStatus> = watchBridgeServer.receiptStatus
     val hasBundledWatchZpk: Boolean = watchBridgeServer.hasBundledWatchZpk()
+
+    val autoTripCoordinator = AutoTripAndGeofenceCoordinator(
+        context = application,
+        scope = viewModelScope,
+        settingsProvider = { settings.value },
+        telemetryProvider = { telemetry.value },
+        defaultJobClassificationProvider = {
+            val activeJob = jobs.value.firstOrNull { it.id == _selectedJobId.value }
+            val cls = activeJob?.defaultClassification ?: TripClassification.BUSINESS
+            val purpose = activeJob?.defaultPurposeTemplate ?: "Auto-logged Bolt EV drive"
+            cls to purpose
+        },
+        onRequestAutoVgateScan = {
+            val conn = telemetry.value.connectionState
+            if (conn == com.example.overbolt.obd.ObdConnectionState.DISCONNECTED) {
+                startVgateScan()
+            }
+        },
+        onWorkGeofenceArrived = { siteLabel ->
+            watchBridgeServer.armWorkShiftOnGeofenceArrival(site = siteLabel)
+            postStatus("Arrived at Work Geofence ($siteLabel) • Armed T0 Shift Audit for Watch.")
+        },
+        onWorkChargerPluggedIn = {
+            watchBridgeServer.recordWorkChargePlugIn()
+            postStatus("Workplace ChargePoint L2 detected inside Work Geofence • Anchored T1.")
+        },
+        onOvernightResidenceConfirmed = { dateIso, residenceLabel ->
+            viewModelScope.launch {
+                val existing = custodyDayRecords.value.any { it.dateIso == dateIso }
+                if (!existing) {
+                    val autoRecord = CustodyAndTimewarpBackfillEngine.createManualCustodyDay(
+                        dateIso = dateIso,
+                        overnightCustodian = "PARENT_A",
+                        residenceTag = residenceLabel,
+                        scheduleRegime = "AUTO_GEOFENCE",
+                        hadSchoolTransport = false,
+                        hadTherapySession = false,
+                        hadMedicalDental = false,
+                        hadEnrichmentActivity = false,
+                        summaryNotes = "Auto-verified parked inside Overnight Geofence ($residenceLabel)"
+                    )
+                    if (autoRecord != null) {
+                        repository.upsertCustodyDay(autoRecord)
+                        postStatus("Overnight Geofence ($residenceLabel) verified • Stamped SHA-256 day $dateIso.")
+                    }
+                }
+            }
+        },
+        onAutoTripCompleted = { payload ->
+            finishActiveOrLogTrip(
+                milesDriven = payload.milesDriven,
+                netKwhConsumed = payload.netKwhConsumed,
+                regenKwh = payload.regenKwhCaptured,
+                startLabel = payload.startLabel,
+                endLabel = payload.endLabel,
+                classification = payload.classification,
+                businessPurpose = payload.businessPurpose,
+                startOdo = payload.startOdo,
+                endOdo = payload.endOdo,
+                startLat = payload.startLat,
+                startLng = payload.startLng,
+                endLat = payload.endLat,
+                endLng = payload.endLng,
+                routePoints = payload.routePoints,
+                sourceTypeOverride = payload.sourceType,
+                tripStartEpochOverride = payload.startEpochMs
+            )
+        },
+        onResetObdTripAccumulators = {
+            obdClient.resetActiveTripAccumulators()
+        },
+        onStatusMessage = { msg -> postStatus(msg) }
+    )
+
+    val autoTripState: StateFlow<AutoTripLiveState> = autoTripCoordinator.state
+    val savedGeofenceTags: StateFlow<List<SavedGeofenceTag>> = settings
+        .map { AutoTripAndGeofenceCoordinator.parseGeofenceTags(it.savedGeofenceTagsJson) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _latestPriusSummary = MutableStateFlow<Pair<Long, FifoEnergyAndTaxArbitrageEngine.PriusTripFinancialSummary>?>(null)
     val latestPriusSummary: StateFlow<Pair<Long, FifoEnergyAndTaxArbitrageEngine.PriusTripFinancialSummary>?> = _latestPriusSummary.asStateFlow()
@@ -311,44 +396,61 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 com.example.overbolt.auto.OverBoltCarSharedBus.publishTelemetry(live)
             }
         }
-        // Keep the persistent notification strictly accurate and free of technical jargon
+        // Sync Low-Power Background Geofence & Bluetooth Auto-Trip Daemon with Settings
+        viewModelScope.launch {
+            settings.collect { cur ->
+                autoTripCoordinator.syncWithSettings(cur)
+            }
+        }
+        // Keep the persistent notification strictly accurate and alive at low power when background auto-trip is enabled
         viewModelScope.launch {
             combine(
                 watchBridgeRunning,
-                telemetry.map { it.connectionState }.distinctUntilChanged()
-            ) { watchReady, connState ->
-                watchReady to connState
-            }.distinctUntilChanged().collect { (watchReady, connState) ->
+                telemetry.map { it.connectionState }.distinctUntilChanged(),
+                settings.map { it.autoBackgroundTripEnabled }.distinctUntilChanged(),
+                autoTripState.map { it.phase }.distinctUntilChanged()
+            ) { watchReady, connState, bgAutoTrip, tripPhase ->
+                listOf(watchReady, connState, bgAutoTrip, tripPhase)
+            }.distinctUntilChanged().collect { values ->
+                val watchReady = values[0] as Boolean
+                val connState = values[1] as com.example.overbolt.obd.ObdConnectionState
+                val bgAutoTrip = values[2] as Boolean
+                val tripPhase = values[3] as AutoTripDaemonPhase
+
                 val carConnected = connState == com.example.overbolt.obd.ObdConnectionState.CONNECTED_LIVE_CAN
                 val carLooking = connState == com.example.overbolt.obd.ObdConnectionState.SCANNING_VGATE ||
                     connState == com.example.overbolt.obd.ObdConnectionState.CONNECTING_GATT ||
                     connState == com.example.overbolt.obd.ObdConnectionState.INITIALIZING_ELM327
                 val carActive = carConnected || carLooking
 
-                val subtitle = when {
-                    carConnected && watchReady -> "Connected to your car • Ready for your watch"
-                    carLooking && watchReady -> "Looking for your car • Ready for your watch"
-                    carConnected -> "Connected to your car"
-                    carLooking -> "Looking for your car"
-                    watchReady -> "Ready for your watch"
-                    else -> null
+                val parts = mutableListOf<String>()
+                when {
+                    tripPhase == AutoTripDaemonPhase.ACTIVE_RECORDING -> parts.add("Auto-logging drive")
+                    tripPhase == AutoTripDaemonPhase.GRACE_DEBOUNCE -> parts.add("Trip parked (grace timer)")
+                    carConnected -> parts.add("Connected to your car")
+                    carLooking -> parts.add("Looking for your car")
+                    bgAutoTrip -> parts.add("Low-power geofence & BT standby")
                 }
+                if (watchReady) parts.add("Watch link ready")
+                val subtitle = parts.takeIf { it.isNotEmpty() }?.joinToString(" • ")
 
                 if (subtitle != null) {
                     BoltTelemetryForegroundService.startOrUpdate(
                         context = getApplication(),
                         statusText = subtitle,
-                        carActive = carActive
+                        carActive = carActive || bgAutoTrip,
+                        locationWatchActive = bgAutoTrip
                     )
                 } else {
                     BoltTelemetryForegroundService.stop(getApplication())
                 }
             }
         }
-        // Observe live telemetry for automatic Low-Battery Voice Coach, DCFC Step-Down Cliff & Sentry Speed Guard
+        // Observe live telemetry for automatic Low-Battery Voice Coach, DCFC Step-Down Cliff, Auto-Trip & Sentry Speed Guard
         viewModelScope.launch {
             telemetry.collect { t ->
                 securityCoordinator.observeLiveObdTelemetry(t)
+                autoTripCoordinator.onObdTelemetryUpdated(t)
                 val curSettings = settings.value
                 val now = System.currentTimeMillis()
                 if (t.isTripActive && curSettings.lowBatteryVoiceCoachEnabled &&
@@ -528,12 +630,33 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         classification: TripClassification,
         businessPurpose: String,
         startOdo: Double?,
-        endOdo: Double?
+        endOdo: Double?,
+        startLat: Double? = null,
+        startLng: Double? = null,
+        endLat: Double? = null,
+        endLng: Double? = null,
+        routePoints: List<RoutePointEntity> = emptyList(),
+        sourceTypeOverride: TripSourceType? = null,
+        tripStartEpochOverride: Long? = null
     ) {
         viewModelScope.launch {
             val s = settings.value
             val t = telemetry.value
-            val tripStartMs = if (t.activeTripStartEpochMs > 0L) t.activeTripStartEpochMs else System.currentTimeMillis() - 1_200_000L
+            val fallbackCoords = autoTripCoordinator.resolveCurrentCoordinates()
+            val resolvedStartLat = startLat ?: fallbackCoords?.first ?: 0.0
+            val resolvedStartLng = startLng ?: fallbackCoords?.second ?: 0.0
+            val resolvedEndLat = endLat ?: fallbackCoords?.first ?: resolvedStartLat
+            val resolvedEndLng = endLng ?: fallbackCoords?.second ?: resolvedStartLng
+
+            val nowMs = System.currentTimeMillis()
+            val safeMiles = milesDriven.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val safeNetKwh = netKwhConsumed.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val safeRegenKwh = regenKwh.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
+            val tripStartMs = (tripStartEpochOverride
+                ?: t.activeTripStartEpochMs.takeIf { it > 0L }
+                ?: (nowMs - 1_200_000L)).coerceAtMost(nowMs - 1_000L)
+            val safeEndMs = max(tripStartMs + 1_000L, nowMs)
             val cal = Calendar.getInstance().apply { timeInMillis = tripStartMs }
             val tripYear = cal.get(Calendar.YEAR)
             val irsRate = repository.getApplicableIrsRate(classification, tripStartMs, tripYear)
@@ -545,8 +668,8 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             val poolBefore = currentBatteryPoolState()
             val (summary, updatedPool) = financialEngine.evaluateTripAndDrainPool(
                 poolBeforeTrip = poolBefore,
-                milesDriven = milesDriven,
-                netKwhConsumed = netKwhConsumed,
+                milesDriven = safeMiles,
+                netKwhConsumed = safeNetKwh,
                 classification = classification,
                 activeIrsRatePerMile = irsRate,
                 localGasPricePerGallon = gasPrice,
@@ -558,39 +681,46 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             val resolvedPurpose = businessPurpose.ifBlank {
                 activeJob?.defaultPurposeTemplate ?: "Logged Bolt EV drive"
             }
+            val resolvedStartOdo = startOdo ?: t.activeTripStartOdometer.takeIf { it > 0.0 }
+            val resolvedEndOdo = endOdo ?: t.odometerMiles.takeIf { it > 0.0 }
 
             val trip = TripEntity(
                 jobId = activeJob?.id,
                 taxYear = tripYear,
                 startTimeEpochMs = tripStartMs,
-                endTimeEpochMs = System.currentTimeMillis(),
-                startLat = 0.0,
-                startLng = 0.0,
-                endLat = 0.0,
-                endLng = 0.0,
+                endTimeEpochMs = safeEndMs,
+                startLat = resolvedStartLat,
+                startLng = resolvedStartLng,
+                endLat = resolvedEndLat,
+                endLng = resolvedEndLng,
                 startLabel = startLabel.ifBlank { "Departure" },
                 endLabel = endLabel.ifBlank { "Destination" },
-                startOdometerMiles = startOdo ?: t.activeTripStartOdometer.takeIf { it > 0.0 },
-                endOdometerMiles = endOdo ?: t.odometerMiles.takeIf { it > 0.0 },
-                rawDistanceMiles = milesDriven,
-                verifiedDistanceMiles = milesDriven,
+                startOdometerMiles = resolvedStartOdo,
+                endOdometerMiles = resolvedEndOdo,
+                rawDistanceMiles = safeMiles,
+                verifiedDistanceMiles = safeMiles,
                 classification = classification,
                 businessPurposeNote = resolvedPurpose,
                 gracePeriodMinutes = s.gracePeriodMinutes,
                 ocrMatchBufferMinutes = s.ocrMatchBufferMinutes,
                 homeOfficeQualified = s.homeOfficeQualified,
-                sourceType = if (t.connectionState.name.contains("CONNECTED")) TripSourceType.LIVE_BOLT_OBD else TripSourceType.MANUAL,
-                verificationStatus = if (startOdo != null && endOdo != null) VerificationStatus.OBD_ODOMETER_LOCKED else VerificationStatus.MANUALLY_VERIFIED,
+                sourceType = sourceTypeOverride
+                    ?: if (t.connectionState.name.contains("CONNECTED")) TripSourceType.LIVE_BOLT_OBD else TripSourceType.MANUAL,
+                verificationStatus = if (resolvedStartOdo != null && resolvedEndOdo != null) {
+                    VerificationStatus.OBD_ODOMETER_LOCKED
+                } else {
+                    VerificationStatus.MANUALLY_VERIFIED
+                },
                 startSocPercent = t.activeTripStartSoc,
                 endSocPercent = t.displayedSocPercent,
-                netKwhConsumed = netKwhConsumed,
-                regenKwhCaptured = regenKwh,
+                netKwhConsumed = safeNetKwh,
+                regenKwhCaptured = safeRegenKwh,
                 regenCaptureScorePercent = t.regenCaptureScorePercent,
                 efficiencyMiPerKwh = summary.efficiencyMiPerKwh,
                 equivalentMpge = summary.equivalentMpge,
-                tractionMotorKwh = max(0.0, netKwhConsumed * 0.82),
-                cabinHvacKwh = max(0.0, netKwhConsumed * 0.15),
-                batteryHeaterKwh = max(0.0, netKwhConsumed * 0.03),
+                tractionMotorKwh = max(0.0, safeNetKwh * 0.82),
+                cabinHvacKwh = max(0.0, safeNetKwh * 0.15),
+                batteryHeaterKwh = max(0.0, safeNetKwh * 0.03),
                 ambientTempFahrenheit = t.ambientTempFahrenheit,
                 blendedElectricityRatePerKwh = poolBefore.blendedPaidRatePerKwh,
                 paidElectricityCostUsd = summary.actualPaidElectricityCostUsd,
@@ -604,7 +734,8 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
                 netEvTaxArbitrageProfitUsd = summary.netEvArbitrageProfitUsd
             )
 
-            val savedId = repository.saveTrip(trip)
+            val savedId = repository.saveTrip(trip, routePoints)
+            obdClient.resetActiveTripAccumulators()
             persistPool(updatedPool)
             _latestPriusSummary.value = savedId to summary
             if (s.priusVoiceReadoutEnabled) {
@@ -980,13 +1111,14 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val s = settings.value
             val t = telemetry.value
+            val coords = autoTripCoordinator.resolveCurrentCoordinates()
             val res = externalApis.pushTelemetryToAbrp(
                 abrpUserToken = s.abrpUserToken,
                 socPercent = t.displayedSocPercent,
                 powerKw = t.instantPowerKw,
                 speedMph = t.speedMph,
-                lat = 0.0,
-                lon = 0.0,
+                lat = coords?.first ?: 0.0,
+                lon = coords?.second ?: 0.0,
                 packTempF = t.packTempFahrenheit,
                 isCharging = t.isChargerPluggedIn
             )
@@ -1455,6 +1587,45 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Streams the bundled Gemini Neon Live-Camera Hardware Coach & Disaster-Prevention PDF
+     * (`assets/OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach.pdf`) via zero-permission SAF.
+     */
+    fun exportNeonHardwareCoachPdfToUri(destinationUri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    app.assets.open("OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach.pdf").use { input ->
+                        app.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: error("Could not open output stream for selected PDF destination.")
+                    }
+                }
+            }
+            _isBusy.value = false
+            res.onSuccess {
+                postStatus("Saved Gemini Neon Live-Camera Hardware Coach PDF successfully!")
+            }.onFailure { err ->
+                postStatus("Could not save Gemini Neon Hardware Coach PDF: ${err.message}")
+            }
+        }
+    }
+
+    /**
+     * Reads the bundled plain-text Gemini Neon Live-Camera System Prompt so the user can copy
+     * and paste it directly into Gemini Neon in 1 tap on their phone.
+     */
+    fun readBundledNeonLivePromptText(): String {
+        return runCatching {
+            getApplication<Application>().assets
+                .open("GEMINI_NEON_LIVE_CAMERA_HARDWARE_PROMPT.txt")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        }.getOrElse { "" }
+    }
+
     // =====================================================================================
     // FLSA PRE-SHIFT TIMEWARP AUDIT & PRIVATE CUSTODY EVIDENCE VAULT ACTIONS
     // =====================================================================================
@@ -1793,6 +1964,103 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    // =====================================================================================
+    // WATCH CONNECTIVITY SELF-TEST & LOW-POWER GEOFENCE / BLUETOOTH AUTO-TRIP CONTROLS
+    // =====================================================================================
+
+    fun verifyWatchBridgeLoopback() {
+        viewModelScope.launch {
+            if (!settings.value.watchBridgeEnabled) {
+                repository.updateSettings { it.copy(watchBridgeEnabled = true) }
+                watchBridgeServer.start(settings.value.watchBridgePort)
+            }
+            val res = watchBridgeServer.runLoopbackSelfTest()
+            res.onSuccess { msg ->
+                postStatus(msg)
+            }.onFailure { err ->
+                postStatus("Watch Bridge loopback test failed: ${err.message}")
+            }
+        }
+    }
+
+    fun recordWatchSimulatorReceipt(endpoint: String, summary: String) {
+        watchBridgeServer.recordExternalReceipt(
+            source = "WATCH_SIMULATOR",
+            method = "SIM",
+            endpoint = endpoint,
+            statusCode = 200,
+            isCommand = true,
+            summary = summary
+        )
+    }
+
+    fun refreshAutoTripPermissions() {
+        autoTripCoordinator.syncWithSettings(settings.value)
+    }
+
+    fun pinGeofenceTag(
+        label: String,
+        role: GeofenceTagRole,
+        radiusMeters: Int = 85,
+        manualLat: Double? = null,
+        manualLng: Double? = null
+    ) {
+        val cleanLabel = label.trim()
+        if (cleanLabel.isBlank()) {
+            postStatus("Enter a label for your geofence tag (e.g. Primary Workplace or Home Driveway).")
+            return
+        }
+        val coords = if (manualLat != null && manualLng != null) {
+            manualLat to manualLng
+        } else {
+            autoTripCoordinator.resolveCurrentCoordinates()
+        }
+        if (coords == null || !AutoTripAndGeofenceCoordinator.isValidCoordinate(coords.first, coords.second)) {
+            postStatus("Grant Location permission (or enter valid non-zero Lat/Lng) so OverBolt can pin this geofence anchor.")
+            return
+        }
+        viewModelScope.launch {
+            val current = AutoTripAndGeofenceCoordinator.parseGeofenceTags(settings.value.savedGeofenceTagsJson)
+            val newTag = SavedGeofenceTag(
+                id = "geo_${System.currentTimeMillis()}",
+                label = cleanLabel,
+                role = role,
+                latitude = coords.first,
+                longitude = coords.second,
+                radiusMeters = radiusMeters.coerceIn(25, 1500)
+            )
+            val updated = AutoTripAndGeofenceCoordinator.upsertGeofenceTag(current, newTag)
+            repository.updateSettings { s ->
+                val syncedSite = if (role == GeofenceTagRole.WORK) cleanLabel else s.workGeofenceSiteLabel
+                s.copy(
+                    savedGeofenceTagsJson = AutoTripAndGeofenceCoordinator.serializeGeofenceTags(updated),
+                    workGeofenceSiteLabel = syncedSite
+                )
+            }
+            postStatus("Pinned local Geofence Tag '$cleanLabel' (${role.displayTitle}, ${newTag.radiusMeters}m radius).")
+        }
+    }
+
+    fun removeGeofenceTag(tagId: String) {
+        viewModelScope.launch {
+            val current = AutoTripAndGeofenceCoordinator.parseGeofenceTags(settings.value.savedGeofenceTagsJson)
+            val updated = current.filterNot { it.id == tagId }
+            repository.updateSettings {
+                it.copy(savedGeofenceTagsJson = AutoTripAndGeofenceCoordinator.serializeGeofenceTags(updated))
+            }
+            postStatus("Removed geofence tag.")
+        }
+    }
+
+    fun startManualBackgroundTripNow() {
+        autoTripCoordinator.startManualAutoTripCapture()
+        postStatus("Started background auto-trip capture.")
+    }
+
+    fun finishBackgroundTripImmediately() {
+        autoTripCoordinator.finishActiveAutoTripNow()
+    }
+
     private suspend fun persistPool(pool: FifoEnergyAndTaxArbitrageEngine.BatteryCostPoolState) {
         repository.updateSettings { s ->
             s.copy(
@@ -1806,6 +2074,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        autoTripCoordinator.release()
         potholeMonitor.stop()
         securityCoordinator.release()
         watchBridgeServer.stop()
