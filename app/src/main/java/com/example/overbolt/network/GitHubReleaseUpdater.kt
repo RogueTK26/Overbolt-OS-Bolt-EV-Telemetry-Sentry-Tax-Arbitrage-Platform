@@ -46,9 +46,12 @@ data class GitHubReleaseUpdateInfo(
     val preferredApkDownloadUrl: String?,
     val watchZpkDownloadUrl: String?,
     val remoteVersionCode: Int?,
+    val remoteWatchVersionCode: Int? = null,
+    val remoteWatchVersionName: String? = null,
     val currentVersionCode: Int,
     val currentVersionName: String,
-    val isUpdateAvailable: Boolean
+    val isUpdateAvailable: Boolean,
+    val isRemoteOlderThanInstalled: Boolean = false
 )
 
 sealed class GitHubUpdateUiState {
@@ -102,7 +105,7 @@ class GitHubReleaseUpdater {
             )
 
         runCatching {
-            val apiUrl = "https://api.github.com/repos/$slug/releases?per_page=5"
+            val apiUrl = "https://api.github.com/repos/$slug/releases?per_page=10"
             val request = Request.Builder()
                 .url(apiUrl)
                 .header("Accept", "application/vnd.github+json")
@@ -123,62 +126,97 @@ class GitHubReleaseUpdater {
                     error("No GitHub Releases published yet for '$slug'. Push a commit to main to trigger the auto-build workflow.")
                 }
 
-                // Prefer the first non-draft release (GitHub returns newest first, including rolling `latest` pre-release)
-                var chosen: JSONObject? = null
-                for (i in 0 until arr.length()) {
-                    val candidate = arr.optJSONObject(i) ?: continue
-                    if (!candidate.optBoolean("draft", false)) {
-                        chosen = candidate
-                        break
-                    }
-                }
-                val release = chosen ?: error("Only draft releases exist for '$slug'.")
-
-                val tagName = release.optString("tag_name", "latest")
-                val title = release.optString("name", tagName).ifBlank { tagName }
-                val publishedAt = release.optString("published_at", "").take(10)
-                val isPreRelease = release.optBoolean("prerelease", false)
-                val notes = release.optString("body", "").trim()
-                val htmlUrl = release.optString("html_url", "https://github.com/$slug/releases")
-
-                // Locate best APK asset (release APK preferred, then debug APK, then any APK) + optional watch ZPK
-                val assets = release.optJSONArray("assets") ?: JSONArray()
-                var releaseApk: Pair<String, String>? = null
-                var debugApk: Pair<String, String>? = null
-                var anyApk: Pair<String, String>? = null
-                var watchZpkUrl: String? = null
-
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "")
-                    val url = asset.optString("browser_download_url", "")
-                    if (!url.startsWith("https://")) continue
-                    val lower = name.lowercase()
-                    when {
-                        lower.endsWith(".apk") && lower.contains("release") -> releaseApk = name to url
-                        lower.endsWith(".apk") && lower.contains("debug") -> debugApk = name to url
-                        lower.endsWith(".apk") && anyApk == null -> anyApk = name to url
-                        lower.endsWith(".zip") && lower.contains("zpk") -> watchZpkUrl = url
-                    }
-                }
-                val bestApk = releaseApk ?: debugApk ?: anyApk
-
-                // Parse versionCode emitted by our GitHub Actions workflow (`versionCode: 1005`)
-                val versionCodeRegex = Regex("versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
-                val remoteCode = versionCodeRegex.find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: versionCodeRegex.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-
-                val isNewer = when {
-                    remoteCode != null -> remoteCode > currentVersionCode
-                    else -> {
-                        val normalizedRemote = title.lowercase()
-                        val normalizedLocal = currentVersionName.lowercase()
-                        normalizedRemote.isNotBlank() && !normalizedRemote.contains(normalizedLocal)
-                    }
-                }
-
-                GitHubReleaseUpdateInfo(
+                selectBestReleaseFromJsonArray(
                     repoSlug = slug,
+                    arr = arr,
+                    currentVersionCode = currentVersionCode,
+                    currentVersionName = currentVersionName
+                )
+            }
+        }
+    }
+
+    /**
+     * Evaluates ALL non-draft releases returned by GitHub and picks the genuinely newest build
+     * by highest parsed `versionCode`, breaking ties by newest ISO `published_at` timestamp
+     * (rather than blindly picking index 0, which could be a stale pinned `latest` prerelease).
+     */
+    internal fun selectBestReleaseFromJsonArray(
+        repoSlug: String,
+        arr: JSONArray,
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): GitHubReleaseUpdateInfo {
+        val versionCodeRegex = Regex("(?:^|[^A-Za-z])versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val tagBuildCodeRegex = Regex("-b(\\d+)$")
+        val watchVersionCodeRegex = Regex("watchVersionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val watchVersionNameRegex = Regex(
+            "Watch Companion Version\\s*(?:\\*\\*)?\\s*:?\\s*(?:\\*\\*)?\\s*([^\\s(]+)",
+            RegexOption.IGNORE_CASE
+        )
+
+        data class ReleaseCandidate(
+            val info: GitHubReleaseUpdateInfo,
+            val publishedAtIso: String
+        )
+
+        val candidates = mutableListOf<ReleaseCandidate>()
+        for (i in 0 until arr.length()) {
+            val release = arr.optJSONObject(i) ?: continue
+            if (release.optBoolean("draft", false)) continue
+
+            val tagName = release.optString("tag_name", "latest")
+            val title = release.optString("name", tagName).ifBlank { tagName }
+            val publishedAtIso = release.optString("published_at", "").ifBlank {
+                release.optString("created_at", "")
+            }
+            val publishedAt = publishedAtIso.take(10)
+            val isPreRelease = release.optBoolean("prerelease", false)
+            val notes = release.optString("body", "").trim()
+            val htmlUrl = release.optString("html_url", "https://github.com/$repoSlug/releases")
+
+            val assets = release.optJSONArray("assets") ?: JSONArray()
+            var releaseApk: Pair<String, String>? = null
+            var debugApk: Pair<String, String>? = null
+            var anyApk: Pair<String, String>? = null
+            var watchZpkUrl: String? = null
+
+            for (j in 0 until assets.length()) {
+                val asset = assets.optJSONObject(j) ?: continue
+                val name = asset.optString("name", "")
+                val url = asset.optString("browser_download_url", "")
+                if (!url.startsWith("https://")) continue
+                val lower = name.lowercase()
+                when {
+                    lower.endsWith(".apk") && lower.contains("release") -> releaseApk = name to url
+                    lower.endsWith(".apk") && lower.contains("debug") -> debugApk = name to url
+                    lower.endsWith(".apk") && anyApk == null -> anyApk = name to url
+                    lower.endsWith(".zip") && lower.contains("zpk") -> watchZpkUrl = url
+                }
+            }
+            val bestApk = releaseApk ?: debugApk ?: anyApk
+
+            val remoteCode = versionCodeRegex.find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: versionCodeRegex.find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: tagBuildCodeRegex.find(tagName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+            val remoteWatchCode = watchVersionCodeRegex.find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val watchNameMatch = watchVersionNameRegex.find(notes)
+            val remoteWatchName = watchNameMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+
+            val isNewer = when {
+                remoteCode != null -> remoteCode > currentVersionCode
+                else -> {
+                    val normalizedRemote = title.lowercase()
+                    val normalizedLocal = currentVersionName.lowercase()
+                    normalizedRemote.isNotBlank() && !normalizedRemote.contains(normalizedLocal)
+                }
+            }
+            val isRemoteOlder = remoteCode != null && remoteCode < currentVersionCode
+
+            candidates += ReleaseCandidate(
+                info = GitHubReleaseUpdateInfo(
+                    repoSlug = repoSlug,
                     tagName = tagName,
                     releaseTitle = title,
                     publishedAt = publishedAt,
@@ -189,12 +227,38 @@ class GitHubReleaseUpdater {
                     preferredApkDownloadUrl = bestApk?.second,
                     watchZpkDownloadUrl = watchZpkUrl,
                     remoteVersionCode = remoteCode,
+                    remoteWatchVersionCode = remoteWatchCode,
+                    remoteWatchVersionName = remoteWatchName,
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
-                    isUpdateAvailable = isNewer
-                )
-            }
+                    isUpdateAvailable = isNewer,
+                    isRemoteOlderThanInstalled = isRemoteOlder
+                ),
+                publishedAtIso = publishedAtIso
+            )
         }
+
+        if (candidates.isEmpty()) {
+            error("Only draft releases exist for '$repoSlug'.")
+        }
+
+        val best = candidates.maxWithOrNull { a, b ->
+            val aHasApk = a.info.preferredApkDownloadUrl != null
+            val bHasApk = b.info.preferredApkDownloadUrl != null
+            if (aHasApk != bHasApk) return@maxWithOrNull aHasApk.compareTo(bHasApk)
+
+            val codeA = a.info.remoteVersionCode ?: -1
+            val codeB = b.info.remoteVersionCode ?: -1
+            if (codeA != codeB) return@maxWithOrNull codeA.compareTo(codeB)
+
+            val tsCmp = a.publishedAtIso.compareTo(b.publishedAtIso)
+            if (tsCmp != 0) return@maxWithOrNull tsCmp
+
+            // Prefer non-prerelease on tie
+            (!a.info.isPreRelease).compareTo(!b.info.isPreRelease)
+        } ?: candidates.first()
+
+        return best.info
     }
 
     /**

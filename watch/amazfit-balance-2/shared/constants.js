@@ -55,3 +55,11 @@ export const DEFAULTS = {
   BRIDGE_URL: 'http://127.0.0.1:8765',
   REFRESH_MS: 8000
 }
+
+export const WATCH_BUILD = {
+  VERSION_CODE: 2000,
+  VERSION_NAME: '2.2.0',
+  DISPLAY_NAME: '2.2.0-local',
+  BUILT_AT_UTC: 'local'
+}
+

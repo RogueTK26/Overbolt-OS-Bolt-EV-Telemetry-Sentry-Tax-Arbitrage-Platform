@@ -1,14 +1,13 @@
 name: Android & Watch Auto-Build (In-Place Update APKs)
 
 # Runs automatically on every push to main/master:
-# 1. Builds the Amazfit Balance 2 Zepp OS 5 watch companion (.zab + preview .zpk + QR)
-# 2. Bundles the offline .zpk into Android assets/
-# 3. Auto-increments Android versionCode (1000 + run_number) so every new APK updates
-#    your existing phone installation IN-PLACE without uninstalling or losing Room data!
-# 4. Signs release builds exclusively from GitHub Encrypted Secrets (OVERBOLT_KEYSTORE_B64,
-#    OVERBOLT_KEYSTORE_PASSWORD, OVERBOLT_KEY_ALIAS, OVERBOLT_KEY_PASSWORD) and falls back cleanly
-#    to an ephemeral debug keystore on fork PRs where repository secrets are unavailable.
-# 5. Updates the rolling "latest" GitHub Release (works with 1-tap download OR Obtainium!)
+# 1. Computes strictly monotonic epoch-backed Android & Watch versionCodes (never resets on new repos)
+# 2. Stamps & builds the Amazfit Balance 2 Zepp OS companion (.zab + preview .zpk + QR + watch_build_info.json)
+# 3. Bundles the offline .zpk into Android assets/
+# 4. Signs release builds exclusively from GitHub Encrypted Secrets (OVERBOLT_KEYSTORE_*) and falls back
+#    cleanly to an ephemeral debug keystore on fork PRs where repository secrets are unavailable
+# 5. Publishes a fresh "Latest" GitHub Release with live timestamp on EVERY push (works with
+#    OverBolt OS self-updater, old versions >= 1004, Obtainium, and /releases/latest/download/...)
 on:
   push:
     branches: ["main", "master"]
@@ -92,22 +91,79 @@ jobs:
           fi
           echo "Secret & PII hygiene check passed cleanly."
 
-      - name: Compute auto-incrementing build version (enables in-place APK updates)
+      - name: Compute strictly monotonic Android & Watch build versions
         id: versioning
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VER_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          EPOCH_SEC=$(date -u +%s)
+          EPOCH_DECA_SEC=$(( EPOCH_SEC / 10 ))
+          WATCH_DECA_SEC=$(( (EPOCH_SEC - 1767225600) / 10 ))
+          if [ "$WATCH_DECA_SEC" -lt 2000 ]; then
+            WATCH_DECA_SEC=2000
+          fi
           SHORT_SHA=$(git rev-parse --short HEAD)
-          VER_NAME="0.1.${GITHUB_RUN_NUMBER}-alpha (${SHORT_SHA})"
+          UTC_STAMP=$(date -u +"%Y%m%d.%H%Mz")
+          BUILT_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
+
+          RELEASES_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" 2>/dev/null || echo "[]")
+          MAX_CODES=$(RELEASES_JSON="$RELEASES_JSON" python3 -c '
+          import json, os, re
+          try:
+              arr = json.loads(os.environ.get("RELEASES_JSON", "[]"))
+          except Exception:
+              arr = []
+          max_a, max_w = 1008, 1999
+          if isinstance(arr, list):
+              for r in arr:
+                  blob = "\n".join([str(r.get("tag_name") or ""), str(r.get("name") or ""), str(r.get("body") or "")])
+                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*[:=]\s*(\d+)", blob, re.I):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_a = max(max_a, v)
+                  for m in re.finditer(r"-b(\d+)", str(r.get("tag_name") or "")):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_a = max(max_a, v)
+                  for m in re.finditer(r"watchVersionCode\s*[:=]\s*(\d+)", blob, re.I):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_w = max(max_w, v)
+          print(f"{max_a} {max_w}")
+          ')
+          MAX_REMOTE_A=$(echo "$MAX_CODES" | awk '{print $1}')
+          MAX_REMOTE_W=$(echo "$MAX_CODES" | awk '{print $2}')
+
+          VER_CODE=$EPOCH_DECA_SEC
+          if [ "$VER_CODE" -le "$MAX_REMOTE_A" ]; then
+            VER_CODE=$(( MAX_REMOTE_A + 1 ))
+          fi
+
+          WATCH_VER_CODE=$WATCH_DECA_SEC
+          if [ "$WATCH_VER_CODE" -le "$MAX_REMOTE_W" ]; then
+            WATCH_VER_CODE=$(( MAX_REMOTE_W + 1 ))
+          fi
+
+          VER_NAME="2.2.${GITHUB_RUN_NUMBER} (${UTC_STAMP} • ${SHORT_SHA})"
+          WATCH_VER_NAME="2.2.${GITHUB_RUN_NUMBER}"
+          WATCH_DISPLAY_NAME="2.2.${GITHUB_RUN_NUMBER} (${UTC_STAMP} • ${SHORT_SHA})"
+          TAG_NAME="v2.2.${GITHUB_RUN_NUMBER}-b${VER_CODE}"
+
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Building OverBolt OS versionCode=${VER_CODE}, versionName=${VER_NAME}"
+          echo "watch_version_code=${WATCH_VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "watch_version_name=${WATCH_VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "watch_display_name=${WATCH_DISPLAY_NAME}" >> "$GITHUB_OUTPUT"
+          echo "built_utc=${BUILT_UTC}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building OverBolt OS Android v=${VER_NAME} (code=${VER_CODE}) | Watch v=${WATCH_VER_NAME} (code=${WATCH_VER_CODE}) | tag=${TAG_NAME}"
 
       - name: Set up Node.js 22 (Required for headless @zeppos/zeus-cli)
         uses: actions/setup-node@v7
         with:
           node-version: "22"
 
-      - name: Build Amazfit Balance 2 Zepp OS 5 Companion & Patch Preview ZPK
+      - name: Stamp, Build Amazfit Balance 2 Companion & Patch Preview ZPK
         run: |
           mkdir -p ~/.zepp
           printf "____user_zepp_com__token=%s\n____user_zepp_com__cname=%s\n____user_zepp_com__userid=%s\n" \
@@ -117,10 +173,15 @@ jobs:
           npm install -g @zeppos/zeus-cli
           cd watch/amazfit-balance-2
           npm install
+          node scripts/stamp-version.cjs
           zeus build
           SKIP_PUBLIC_MIRROR=1 node scripts/generate-preview-qr.cjs
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
+          OVERBOLT_WATCH_VERSION_CODE: ${{ steps.versioning.outputs.watch_version_code }}
+          OVERBOLT_WATCH_VERSION_NAME: ${{ steps.versioning.outputs.watch_version_name }}
+          OVERBOLT_WATCH_DISPLAY_NAME: ${{ steps.versioning.outputs.watch_display_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
 
       - name: Set up JDK 21 (Required for Gradle 9 & AGP 9)
         uses: actions/setup-java@v6
@@ -159,12 +220,14 @@ jobs:
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Build Debug APK (with bundled offline Balance 2 .zpk)
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Check for encrypted Release signing secrets (skipped cleanly on fork PRs)
@@ -187,6 +250,7 @@ jobs:
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
           OVERBOLT_KEYSTORE_B64: ${{ secrets.OVERBOLT_KEYSTORE_B64 }}
           KEYSTORE_PATH: ${{ runner.temp }}/overbolt-release.jks
           STORE_PASSWORD: ${{ secrets.OVERBOLT_KEYSTORE_PASSWORD }}
@@ -205,7 +269,7 @@ jobs:
           ./gradlew :app:assembleRelease --stacktrace
           rm -f "$KEYSTORE_PATH"
 
-      - name: Stage update-ready APKs and Watch Companion files
+      - name: Stage update-ready APKs, Watch Companion & Docs
         run: |
           mkdir -p dist-latest
           cp app/build/outputs/apk/debug/app-debug.apk dist-latest/OverBolt-OS-latest-debug.apk
@@ -214,8 +278,12 @@ jobs:
           fi
           cp watch/amazfit-balance-2/dist/OverBoltWrist-Amazfit-Balance2.zab dist-latest/ || true
           cp watch/amazfit-balance-2/dist/OverBoltWrist-Balance2-zpk.zip dist-latest/ || true
+          cp watch/amazfit-balance-2/dist/watch_build_info.json dist-latest/ || true
           cp watch/amazfit-balance-2/dist/balance2-local-phone-qr.png dist-latest/ || true
           cp watch/amazfit-balance-2/dist/balance2-github-release-qr.png dist-latest/ || true
+          cp docs/OverBolt_OS_Showcase.pdf dist-latest/ || true
+          cp docs/OverBolt_OS_Hardware_Assembly_Manual_v2.2_Public.pdf dist-latest/ || true
+          cp docs/OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach.pdf dist-latest/ || true
           ls -lh dist-latest/
 
       - name: Upload Build Artifacts (Android APK + Watch Companion)
@@ -226,33 +294,56 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish rolling 'latest' GitHub Pre-Release (1-Tap & Obtainium In-Place Updates)
+      - name: Publish fresh incremental Latest GitHub Release (Every Push)
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VER_CODE: ${{ steps.versioning.outputs.version_code }}
           VER_NAME: ${{ steps.versioning.outputs.version_name }}
+          WATCH_VER_CODE: ${{ steps.versioning.outputs.watch_version_code }}
+          WATCH_VER_NAME: ${{ steps.versioning.outputs.watch_version_name }}
+          BUILT_UTC: ${{ steps.versioning.outputs.built_utc }}
+          TAG_NAME: ${{ steps.versioning.outputs.release_tag }}
         run: |
-          git tag -f latest "${GITHUB_SHA}"
-          git push -f origin latest
-          NOTES="Automatic build from commit ${GITHUB_SHA:0:7} (Version: ${VER_NAME}, versionCode: ${VER_CODE}).
+          git tag -f "$TAG_NAME" "${GITHUB_SHA}"
+          git push -f origin "$TAG_NAME"
+          NOTES="Automatic incremental release from commit ${GITHUB_SHA:0:7}.
 
-          **How to update OverBolt OS in-place (keeps all trips, charges, and settings):**
-          1. Download \`OverBolt-OS-latest-debug.apk\` (or \`OverBolt-OS-latest-release.apk\` if release signing is enabled) and tap **Update** on your phone.
-          2. For automatic update alerts without the Play Store, add this GitHub repository to the free open-source **Obtainium** Android app and enable Pre-Releases.
-          3. Watch companion files (\`OverBoltWrist-Balance2-zpk.zip\` + QR codes) are also attached and pre-bundled inside the APK."
-          if gh release view latest > /dev/null 2>&1; then
-            gh release edit latest \
-              --title "OverBolt OS Latest (${VER_NAME})" \
+          - **OverBolt OS Version:** ${VER_NAME}
+          - **versionCode:** ${VER_CODE}
+          - **Watch Companion Version:** ${WATCH_VER_NAME} (watchVersionCode: ${WATCH_VER_CODE})
+          - **Built UTC:** ${BUILT_UTC}
+
+          **How to update OverBolt OS & Amazfit Balance 2:**
+          1. **Android Phone (In-App or Obtainium):** Open OverBolt OS -> **Vault** -> **Check GitHub for Updates** -> **Install Update** (or add this repo to **Obtainium**). Because \`versionCode: ${VER_CODE}\` increments monotonically on every push, newer builds always supersede older installs cleanly. *(Note: if upgrading from an older APK signed with a different debug key, export a Vault JSON backup once before uninstall/reinstall; configuring \`OVERBOLT_KEYSTORE_*\` secrets enables persistent signed \`OverBolt-OS-latest-release.apk\` updates.)*
+          2. **Amazfit Balance 2 Watch:** Open Zepp App -> Profile -> Amazfit Balance 2 -> Developer Mode -> Scan QR -> scan \`balance2-local-phone-qr.png\` (offline from phone APK at \`127.0.0.1:8765\`) or \`balance2-github-release-qr.png\`."
+
+          if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release edit "$TAG_NAME" \
+              --title "OverBolt OS ${VER_NAME}" \
               --notes "$NOTES" \
-              --prerelease
-            gh release upload latest dist-latest/* --clobber
+              --latest
+            gh release upload "$TAG_NAME" dist-latest/* --clobber
           else
-            gh release create latest dist-latest/* \
-              --title "OverBolt OS Latest (${VER_NAME})" \
+            gh release create "$TAG_NAME" dist-latest/* \
+              --title "OverBolt OS ${VER_NAME}" \
               --notes "$NOTES" \
-              --prerelease
+              --latest
           fi
+
+          # Remove legacy stuck 'latest' pre-release if present so Releases top card is always today's build
+          if gh release view latest --json isPrerelease -q .isPrerelease 2>/dev/null | grep -qi "true"; then
+            gh release delete latest --yes --cleanup-tag || true
+          fi
+
+          # Keep the newest 12 auto-push releases (never deletes manual v* tagged releases)
+          AUTO_RELEASES=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            --jq '.[] | select(.tag_name | test("^v2\\.2\\.[0-9]+-b[0-9]+$")) | .tag_name')
+          echo "$AUTO_RELEASES" | tail -n +13 | while IFS= read -r OLD_TAG; do
+            if [ -n "$OLD_TAG" ] && [ "$OLD_TAG" != "$TAG_NAME" ]; then
+              gh release delete "$OLD_TAG" --yes --cleanup-tag || true
+            fi
+          done
 
       - name: Upload unit test report on failure
         if: failure()

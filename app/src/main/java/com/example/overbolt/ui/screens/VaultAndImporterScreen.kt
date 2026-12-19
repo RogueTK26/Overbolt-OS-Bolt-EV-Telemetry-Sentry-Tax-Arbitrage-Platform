@@ -58,6 +58,7 @@ fun VaultAndImporterScreen(
     val odometerLogs by viewModel.odometerLogs.collectAsStateWithLifecycle()
     val taxRules by viewModel.taxRules.collectAsStateWithLifecycle()
     val watchBridgeRunning by viewModel.watchBridgeRunning.collectAsStateWithLifecycle()
+    val watchStatus by viewModel.watchConnectivityStatus.collectAsStateWithLifecycle()
     val lastWatchSyncMs by viewModel.lastWatchSyncMs.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val debugLogLines by OverBoltDebugLogger.recentLines.collectAsStateWithLifecycle()
@@ -258,7 +259,7 @@ fun VaultAndImporterScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates (GitHub) & Handbook PDF", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Installed: v${viewModel.currentAppVersionName} (code ${viewModel.currentAppVersionCode})",
+                            text = "Installed: v${viewModel.currentAppVersionName} (code ${viewModel.currentAppVersionCode}) • Built ${viewModel.currentAppBuildUtc}",
                             style = MaterialTheme.typography.labelMedium,
                             color = BoltElectricCyan
                         )
@@ -330,12 +331,22 @@ fun VaultAndImporterScreen(
                 when (val state = githubUpdateState) {
                     is GitHubUpdateUiState.Success -> {
                         val info = state.info
+                        val statusColor = when {
+                            info.isUpdateAvailable -> RegenEmerald
+                            info.isRemoteOlderThanInstalled -> ThermalAmber
+                            else -> BoltElectricCyan
+                        }
+                        val statusHeadline = when {
+                            info.isUpdateAvailable -> "UPDATE AVAILABLE: ${info.releaseTitle}"
+                            info.isRemoteOlderThanInstalled -> "GITHUB BEHIND PHONE: ${info.releaseTitle}"
+                            else -> "UP TO DATE: ${info.releaseTitle}"
+                        }
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = ElevatedGunmetal,
                             border = BorderStroke(
                                 1.dp,
-                                if (info.isUpdateAvailable) RegenEmerald else HairlineSlateBorder
+                                if (info.isUpdateAvailable || info.isRemoteOlderThanInstalled) statusColor else HairlineSlateBorder
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -344,23 +355,35 @@ fun VaultAndImporterScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = if (info.isUpdateAvailable) {
-                                        "UPDATE AVAILABLE: ${info.releaseTitle}"
-                                    } else {
-                                        "UP TO DATE: ${info.releaseTitle}"
-                                    },
+                                    text = statusHeadline,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (info.isUpdateAvailable) RegenEmerald else BoltElectricCyan
+                                    color = statusColor
                                 )
                                 Text(
                                     text = buildString {
                                         append("Tag: ${info.tagName}")
                                         if (info.publishedAt.isNotBlank()) append(" • ${info.publishedAt}")
-                                        info.remoteVersionCode?.let { append(" • build $it") }
+                                        info.remoteVersionCode?.let { rc ->
+                                            append(" • GitHub build $rc vs Phone ${info.currentVersionCode}")
+                                        }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CockpitTextSecondary
                                 )
+                                if (info.remoteWatchVersionName != null || info.remoteWatchVersionCode != null) {
+                                    Text(
+                                        text = "GitHub Watch ZPK: v${info.remoteWatchVersionName ?: "--"}${info.remoteWatchVersionCode?.let { " (code $it)" }.orEmpty()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = BoltElectricCyan
+                                    )
+                                }
+                                if (info.isRemoteOlderThanInstalled) {
+                                    Text(
+                                        text = "Android blocks installing build ${info.remoteVersionCode} over newer installed build ${info.currentVersionCode}. Push the latest commit to main so GitHub Actions publishes a monotonic build > ${info.currentVersionCode}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ThermalAmber
+                                    )
+                                }
                                 if (info.releaseNotes.isNotBlank()) {
                                     Text(
                                         text = info.releaseNotes,
@@ -1243,7 +1266,11 @@ fun VaultAndImporterScreen(
                     color = ElevatedGunmetal,
                     border = BorderStroke(
                         1.dp,
-                        if (viewModel.hasBundledWatchZpk) RegenEmerald.copy(alpha = 0.6f) else HairlineSlateBorder
+                        when {
+                            watchStatus.isWatchUpdateAvailable -> ThermalAmber
+                            viewModel.hasBundledWatchZpk -> RegenEmerald.copy(alpha = 0.6f)
+                            else -> HairlineSlateBorder
+                        }
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1251,15 +1278,35 @@ fun VaultAndImporterScreen(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val bundledLabel = watchStatus.bundledWatchVersionName?.let { name ->
+                            val codePart = watchStatus.bundledWatchVersionCode?.let { " (code $it)" }.orEmpty()
+                            "v$name$codePart"
+                        } ?: "mode: preview"
                         Text(
                             text = if (viewModel.hasBundledWatchZpk) {
-                                "Offline Watch Installer READY (mode: preview .zpk bundled)"
+                                "Offline Watch Installer READY ($bundledLabel)"
                             } else {
                                 "Offline Watch Installer (Bundle via GitHub Actions or npm run build:qr)"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (viewModel.hasBundledWatchZpk) RegenEmerald else ArbitrageGold
                         )
+                        val connectedWatchLabel = watchStatus.connectedWatchVersionName?.let { name ->
+                            val codePart = watchStatus.connectedWatchVersionCode?.let { " (code $it)" }.orEmpty()
+                            "Balance 2 Connected: v$name$codePart"
+                        } ?: "Balance 2 Connected Version: waiting for first watch sync"
+                        Text(
+                            text = connectedWatchLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (watchStatus.isWatchUpdateAvailable) ThermalAmber else CockpitTextSecondary
+                        )
+                        if (watchStatus.isWatchUpdateAvailable) {
+                            Text(
+                                text = "WATCH UPDATE AVAILABLE: Scan QR in Zepp App -> Developer Mode -> Scan QR to update Amazfit Balance 2 to $bundledLabel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ThermalAmber
+                            )
+                        }
                         Text(
                             text = "Zepp App QR URI: zpkd1://127.0.0.1:${settings.watchBridgePort}/OverBoltWrist-Balance2-zpk.zip",
                             style = MaterialTheme.typography.labelSmall,

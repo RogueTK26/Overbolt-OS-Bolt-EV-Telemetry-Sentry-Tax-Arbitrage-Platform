@@ -602,11 +602,14 @@ fun WatchConnectivityAndReceiptCard(
             )
         }
 
-        // Last Verified Payload Receipt Box
+        // Last Verified Payload Receipt Box + Watch Version Comparison
         Surface(
             shape = MaterialTheme.shapes.small,
             color = ElevatedGunmetal,
-            border = BorderStroke(1.dp, HairlineSlateBorder),
+            border = BorderStroke(
+                1.dp,
+                if (watchStatus.isWatchUpdateAvailable) ThermalAmber else HairlineSlateBorder
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -619,6 +622,21 @@ fun WatchConnectivityAndReceiptCard(
                     text = watchStatus.lastPayloadSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = CockpitTextPrimary
+                )
+                val bundledText = watchStatus.bundledWatchVersionName?.let { n ->
+                    watchStatus.bundledWatchVersionCode?.let { c -> "v$n (#$c)" } ?: "v$n"
+                } ?: "--"
+                val watchText = watchStatus.connectedWatchVersionName?.let { n ->
+                    watchStatus.connectedWatchVersionCode?.let { c -> "v$n (#$c)" } ?: "v$n"
+                } ?: "Awaiting watch header"
+                Text(
+                    text = if (watchStatus.isWatchUpdateAvailable) {
+                        "WATCH UPDATE READY: Balance 2 $watchText -> APK Bundled $bundledText"
+                    } else {
+                        "Watch Build: $watchText • Bundled ZPK: $bundledText"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (watchStatus.isWatchUpdateAvailable) ThermalAmber else CockpitTextDim
                 )
             }
         }

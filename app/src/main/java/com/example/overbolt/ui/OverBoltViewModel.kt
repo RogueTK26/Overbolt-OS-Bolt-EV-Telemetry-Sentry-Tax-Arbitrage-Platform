@@ -121,6 +121,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
     // Current installed app metadata (auto-populated by Gradle & GitHub Actions builds)
     val currentAppVersionName: String = BuildConfig.VERSION_NAME
     val currentAppVersionCode: Int = BuildConfig.VERSION_CODE
+    val currentAppBuildUtc: String = BuildConfig.BUILD_TIMESTAMP_UTC
     val defaultBuildGithubRepo: String = BuildConfig.GITHUB_REPO
 
     private val _githubUpdateState = MutableStateFlow<GitHubUpdateUiState>(GitHubUpdateUiState.Idle)
@@ -1485,10 +1486,11 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             result.onSuccess { info ->
                 _githubUpdateState.value = GitHubUpdateUiState.Success(info)
                 postStatus(
-                    if (info.isUpdateAvailable) {
-                        "Update found on GitHub: ${info.releaseTitle}"
-                    } else {
-                        "OverBolt OS is up to date (${info.releaseTitle})."
+                    when {
+                        info.isUpdateAvailable -> "Update found on GitHub: ${info.releaseTitle}"
+                        info.isRemoteOlderThanInstalled ->
+                            "GitHub latest (${info.remoteVersionCode}) is older than this phone ($currentAppVersionCode) — push latest workflow."
+                        else -> "OverBolt OS is up to date (${info.releaseTitle})."
                     }
                 )
             }.onFailure { err ->

@@ -333,14 +333,22 @@ async function main() {
   const zpkZipPath = path.join(distDir, 'OverBoltWrist-Balance2-zpk.zip');
   fs.writeFileSync(zpkZipPath, zpkBuffer);
 
-  const githubRepo = process.env.GITHUB_REPOSITORY || 'OverBolt-OS/overbolt-os';
+  const pkgAppJson = JSON.parse(fs.readFileSync(path.join(zeppDir, 'app.json'), 'utf8'));
+  const watchVersionCode = Number(pkgAppJson.app?.version?.code || process.env.OVERBOLT_WATCH_VERSION_CODE || 2000);
+  const watchVersionName = String(pkgAppJson.app?.version?.name || process.env.OVERBOLT_WATCH_VERSION_NAME || '2.2.0');
+  const watchDisplayName = String(process.env.OVERBOLT_WATCH_DISPLAY_NAME || watchVersionName);
+  const watchBuiltAtUtc = String(process.env.OVERBOLT_BUILD_UTC || new Date().toISOString());
+
+  const githubRepo =
+    process.env.GITHUB_REPOSITORY ||
+    'RogueTK26/Overbolt-OS-Bolt-EV-Telemetry-Sentry-Tax-Arbitrage-Platform';
   const uploadedMirrorUri = await uploadPublicZpkMirror(zpkZipPath, zpkBuffer);
 
   const githubReleaseZpkUrl = `zpkd1://github.com/${githubRepo}/releases/latest/download/OverBoltWrist-Balance2-zpk.zip`;
   const localPhoneBridgeUrl = `zpkd1://127.0.0.1:8765/OverBoltWrist-Balance2-zpk.zip`;
 
   const primaryPreviewUrl =
-    process.env.ZEUS_PREVIEW_URL || uploadedMirrorUri || localPhoneBridgeUrl;
+    process.env.ZEUS_PREVIEW_URL || uploadedMirrorUri || githubReleaseZpkUrl || localPhoneBridgeUrl;
 
   const matrix = buildQrMatrix(primaryPreviewUrl);
   const svgPath = path.join(distDir, 'balance2-zeus-preview-qr.svg');
@@ -372,7 +380,7 @@ async function main() {
     '================================================================',
     '  OverBolt Wrist — Zepp OS 3.0-5.0 Preview Package & QR Codes',
     '================================================================',
-    `App Name & Version : OverBolt Wrist 1.0.0 (App ID: 2021026)`,
+    `App Name & Version : OverBolt Wrist ${watchDisplayName} (code: ${watchVersionCode}, App ID: 2021026)`,
     `Package Mode       : ${packageInfo.mode} (Zepp App 10.8+ QR compatible)`,
     `Balance 2 Sources  : ${deviceSourceList}`,
     `Inner ZPK Package  : ${innerZpkName} (${zpkBuffer.length} bytes)`,
@@ -386,8 +394,8 @@ async function main() {
     '  2. Open Zepp App -> Profile -> Amazfit Balance 2 -> Developer Mode',
     '  3. Tap Mini Program -> Scan QR -> scan balance2-local-phone-qr.png',
     '',
-    'Option 2 (Direct Public Mirror QR):',
-    '  Scan balance2-zeus-preview-qr.png (or the ASCII QR below):',
+    'Option 2 (Direct GitHub Release / Public Mirror QR):',
+    '  Scan balance2-github-release-qr.png or balance2-zeus-preview-qr.png:',
     '',
     asciiQr,
     '================================================================',
@@ -396,7 +404,23 @@ async function main() {
   fs.writeFileSync(path.join(distDir, 'zeus-preview-output.txt'), summaryTxt, 'utf8');
   console.log(summaryTxt);
 
-  // Copy OverBoltWrist-Balance2-zpk.zip into Android app/src/main/assets/
+  const buildInfoPayload = JSON.stringify(
+    {
+      versionCode: watchVersionCode,
+      versionName: watchVersionName,
+      displayName: watchDisplayName,
+      builtAtUtc: watchBuiltAtUtc,
+      innerZpkName,
+      zpkSizeBytes: zpkBuffer.length,
+      localQrUri: localPhoneBridgeUrl,
+      githubReleaseQrUri: githubReleaseZpkUrl,
+    },
+    null,
+    2
+  ) + '\n';
+  fs.writeFileSync(path.join(distDir, 'watch_build_info.json'), buildInfoPayload, 'utf8');
+
+  // Copy OverBoltWrist-Balance2-zpk.zip + build metadata into Android app/src/main/assets/
   // so OverBoltWatchBridgeServer serves it offline at http://127.0.0.1:8765/OverBoltWrist-Balance2-zpk.zip
   const androidMainDir = path.resolve(zeppDir, '../../app/src/main');
   if (fs.existsSync(androidMainDir)) {
@@ -404,7 +428,8 @@ async function main() {
     fs.mkdirSync(androidAssetsDir, { recursive: true });
     fs.copyFileSync(zpkZipPath, path.join(androidAssetsDir, 'OverBoltWrist-Balance2-zpk.zip'));
     fs.copyFileSync(localPngPath, path.join(androidAssetsDir, 'balance2-local-phone-qr.png'));
-    console.log(`Bundled offline ZPK into ${path.join(androidAssetsDir, 'OverBoltWrist-Balance2-zpk.zip')}`);
+    fs.writeFileSync(path.join(androidAssetsDir, 'watch_build_info.json'), buildInfoPayload, 'utf8');
+    console.log(`Bundled offline ZPK + watch_build_info.json into ${androidAssetsDir}`);
   }
 }
 

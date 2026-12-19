@@ -428,5 +428,133 @@ class ExampleRobolectricTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `GitHubReleaseUpdater picks highest versionCode release over stale index-0 prerelease and flags older remotes`() {
+        val updater = com.example.overbolt.network.GitHubReleaseUpdater()
+        val stalePre = org.json.JSONObject().apply {
+            put("tag_name", "latest")
+            put("name", "OverBolt OS Latest (0.1.4-alpha (6ca509a))")
+            put("published_at", "2026-12-15T12:00:00Z")
+            put("prerelease", true)
+            put("draft", false)
+            put("body", "Automatic build (versionCode: 1004)")
+            put(
+                "assets",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("name", "OverBolt-OS-latest-debug.apk")
+                        .put("browser_download_url", "https://github.com/example/repo/releases/download/latest/OverBolt-OS-latest-debug.apk")
+                )
+            )
+        }
+        val newerBuild = org.json.JSONObject().apply {
+            put("tag_name", "v2.2.5-b179770500")
+            put("name", "OverBolt OS 2.2.5 (20261219.1805z • a1b2c3d)")
+            put("published_at", "2026-12-19T18:05:00Z")
+            put("prerelease", false)
+            put("draft", false)
+            put(
+                "body",
+                "- **OverBolt OS Version:** 2.2.5\n- **versionCode:** 179770500\n- **Watch Companion Version:** 2.2.5 (watchVersionCode: 3047000)"
+            )
+            put(
+                "assets",
+                org.json.JSONArray()
+                    .put(
+                        org.json.JSONObject()
+                            .put("name", "OverBolt-OS-latest-debug.apk")
+                            .put("browser_download_url", "https://github.com/example/repo/releases/download/v2.2.5-b179770500/OverBolt-OS-latest-debug.apk")
+                    )
+                    .put(
+                        org.json.JSONObject()
+                            .put("name", "OverBoltWrist-Balance2-zpk.zip")
+                            .put("browser_download_url", "https://github.com/example/repo/releases/download/v2.2.5-b179770500/OverBoltWrist-Balance2-zpk.zip")
+                    )
+            )
+        }
+
+        // Even if stale build sits at index 0, updater must pick 179770500
+        val selected = updater.selectBestReleaseFromJsonArray(
+            repoSlug = "example/repo",
+            arr = org.json.JSONArray().put(stalePre).put(newerBuild),
+            currentVersionCode = 1008,
+            currentVersionName = "0.1.8-alpha"
+        )
+        assertEquals("v2.2.5-b179770500", selected.tagName)
+        assertEquals(179770500, selected.remoteVersionCode)
+        assertEquals(3047000, selected.remoteWatchVersionCode)
+        assertEquals("2.2.5", selected.remoteWatchVersionName)
+        assertTrue(selected.isUpdateAvailable)
+        assertTrue(!selected.isRemoteOlderThanInstalled)
+
+        // When only stale 1004 exists vs installed 1008, mark isRemoteOlderThanInstalled=true
+        val olderSelected = updater.selectBestReleaseFromJsonArray(
+            repoSlug = "example/repo",
+            arr = org.json.JSONArray().put(stalePre),
+            currentVersionCode = 1008,
+            currentVersionName = "0.1.8-alpha"
+        )
+        assertEquals(1004, olderSelected.remoteVersionCode)
+        assertTrue(!olderSelected.isUpdateAvailable)
+        assertTrue(olderSelected.isRemoteOlderThanInstalled)
+    }
+
+    @Test
+    fun `Watch bridge tracks Watch version headers against bundled watch_build_info and flags updates`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val port = 18771
+        val token = "watch-ver-test"
+        val server = OverBoltWatchBridgeServer(
+            context = context,
+            scope = scope,
+            telemetryProvider = { BoltLiveTelemetry(displayedSocPercent = 82.0) },
+            latestTripProvider = { null },
+            settingsProvider = { OverBoltSettings(watchBridgeEnabled = true, watchBridgePort = port, watchBridgeToken = token) },
+            onClassifyLatestTrip = {},
+            onTriggerRemoteClimate = {}
+        )
+        try {
+            val bundled = server.getBundledWatchBuildInfo()
+            assertTrue("Expected bundled watch_build_info.json", bundled != null && bundled.versionCode >= 2000)
+
+            server.start(port)
+            Thread.sleep(140)
+
+            fun pingWatch(watchCode: Int, watchName: String): org.json.JSONObject {
+                val conn = (URL("http://127.0.0.1:$port/api/watch/status").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 2000
+                    readTimeout = 2000
+                    setRequestProperty("X-OverBolt-Watch-Token", token)
+                    setRequestProperty("X-OverBolt-Watch-Version-Code", watchCode.toString())
+                    setRequestProperty("X-OverBolt-Watch-Version-Name", watchName)
+                }
+                val code = conn.responseCode
+                val body = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                assertEquals(200, code)
+                return org.json.JSONObject(body)
+            }
+
+            // Old watch v1.0.0 (#1) should receive watchUpdateAvailable=true
+            val oldWatchResp = pingWatch(1, "1.0.0")
+            assertTrue(oldWatchResp.optBoolean("watchUpdateAvailable", false))
+            assertTrue(server.receiptStatus.value.isWatchUpdateAvailable)
+            assertEquals("1.0.0", server.receiptStatus.value.connectedWatchVersionName)
+
+            // Updated watch matching bundled versionCode should clear watchUpdateAvailable
+            val currentCode = bundled!!.versionCode
+            val newWatchResp = pingWatch(currentCode, bundled.displayName)
+            assertTrue(!newWatchResp.optBoolean("watchUpdateAvailable", true))
+            assertTrue(!server.receiptStatus.value.isWatchUpdateAvailable)
+            assertEquals(currentCode, server.receiptStatus.value.connectedWatchVersionCode)
+        } finally {
+            server.stop()
+            scope.cancel()
+        }
+    }
 }
+
 

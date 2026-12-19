@@ -5,8 +5,8 @@
     "appName": "OverBolt Wrist",
     "appType": "app",
     "version": {
-      "code": 1,
-      "name": "1.0.0"
+      "code": 2000,
+      "name": "2.2.0"
     },
     "vender": "OverBolt OS Open Source",
     "description": "2021 Chevrolet Bolt EV telemetry glance, DCFC 55%/68% cliff haptics, 96-cell battery monitor, 1-tap IRS trip classifier & ESP32 remote climate for Amazfit Balance 2",

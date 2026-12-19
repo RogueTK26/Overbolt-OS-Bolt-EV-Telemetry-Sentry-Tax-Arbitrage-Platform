@@ -1,0 +1,8 @@
+{
+  "versionCode": 2000,
+  "versionName": "2.2.0",
+  "displayName": "2.2.0-local",
+  "builtAtUtc": "local",
+  "localQrUri": "zpkd1://127.0.0.1:8765/OverBoltWrist-Balance2-zpk.zip",
+  "githubReleaseQrUri": "zpkd1://github.com/RogueTK26/Overbolt-OS-Bolt-EV-Telemetry-Sentry-Tax-Arbitrage-Platform/releases/latest/download/OverBoltWrist-Balance2-zpk.zip"
+}

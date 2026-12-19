@@ -80,21 +80,83 @@ jobs:
           fi
           echo "Secret & PII hygiene check passed cleanly."
 
-      - name: Compute release versionCode (GitHub Actions expressions do not support + math)
+      - name: Compute strictly monotonic Android & Watch release versions
         id: versioning
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VER_CODE=$((10000 + GITHUB_RUN_NUMBER))
-          VER_NAME="${GITHUB_REF_NAME}"
+          EPOCH_SEC=$(date -u +%s)
+          EPOCH_DECA_SEC=$(( EPOCH_SEC / 10 ))
+          WATCH_DECA_SEC=$(( (EPOCH_SEC - 1767225600) / 10 ))
+          if [ "$WATCH_DECA_SEC" -lt 2000 ]; then
+            WATCH_DECA_SEC=2000
+          fi
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          UTC_STAMP=$(date -u +"%Y%m%d.%H%Mz")
+          BUILT_UTC=$(date -u +"%Y-%m-%d %H:%M UTC")
+
+          RELEASES_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" 2>/dev/null || echo "[]")
+          MAX_CODES=$(RELEASES_JSON="$RELEASES_JSON" python3 -c '
+          import json, os, re
+          try:
+              arr = json.loads(os.environ.get("RELEASES_JSON", "[]"))
+          except Exception:
+              arr = []
+          max_a, max_w = 10000, 1999
+          if isinstance(arr, list):
+              for r in arr:
+                  blob = "\n".join([str(r.get("tag_name") or ""), str(r.get("name") or ""), str(r.get("body") or "")])
+                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*[:=]\s*(\d+)", blob, re.I):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_a = max(max_a, v)
+                  for m in re.finditer(r"-b(\d+)", str(r.get("tag_name") or "")):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_a = max(max_a, v)
+                  for m in re.finditer(r"watchVersionCode\s*[:=]\s*(\d+)", blob, re.I):
+                      v = int(m.group(1))
+                      if v < 2147483000:
+                          max_w = max(max_w, v)
+          print(f"{max_a} {max_w}")
+          ')
+          MAX_REMOTE_A=$(echo "$MAX_CODES" | awk '{print $1}')
+          MAX_REMOTE_W=$(echo "$MAX_CODES" | awk '{print $2}')
+
+          VER_CODE=$EPOCH_DECA_SEC
+          if [ "$VER_CODE" -le "$MAX_REMOTE_A" ]; then
+            VER_CODE=$(( MAX_REMOTE_A + 1 ))
+          fi
+
+          WATCH_VER_CODE=$WATCH_DECA_SEC
+          if [ "$WATCH_VER_CODE" -le "$MAX_REMOTE_W" ]; then
+            WATCH_VER_CODE=$(( MAX_REMOTE_W + 1 ))
+          fi
+
+          TAG_CLEAN="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER_NAME="${TAG_CLEAN} (${UTC_STAMP} • ${SHORT_SHA})"
+          else
+            VER_NAME="2.2.${GITHUB_RUN_NUMBER} (${UTC_STAMP} • ${SHORT_SHA})"
+          fi
+          SEMVER_MATCH=$(echo "$TAG_CLEAN" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
+          WATCH_VER_NAME="${SEMVER_MATCH:-2.2.${GITHUB_RUN_NUMBER}}"
+          WATCH_DISPLAY_NAME="${WATCH_VER_NAME} (${UTC_STAMP} • ${SHORT_SHA})"
+
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Release versionCode=${VER_CODE}, versionName=${VER_NAME}"
+          echo "watch_version_code=${WATCH_VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "watch_version_name=${WATCH_VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "watch_display_name=${WATCH_DISPLAY_NAME}" >> "$GITHUB_OUTPUT"
+          echo "built_utc=${BUILT_UTC}" >> "$GITHUB_OUTPUT"
+          echo "Release versionCode=${VER_CODE}, versionName=${VER_NAME}, watchCode=${WATCH_VER_CODE}"
 
       - name: Set up Node.js 22 (Required for headless @zeppos/zeus-cli)
         uses: actions/setup-node@v7
         with:
           node-version: "22"
 
-      - name: Build Amazfit Balance 2 Zepp OS 5 Companion & Patch Preview ZPK
+      - name: Stamp & Build Amazfit Balance 2 Zepp OS 5 Companion & Patch Preview ZPK
         run: |
           mkdir -p ~/.zepp
           printf "____user_zepp_com__token=%s\n____user_zepp_com__cname=%s\n____user_zepp_com__userid=%s\n" \
@@ -104,10 +166,15 @@ jobs:
           npm install -g @zeppos/zeus-cli
           cd watch/amazfit-balance-2
           npm install
+          node scripts/stamp-version.cjs
           zeus build
-          node scripts/generate-preview-qr.cjs
+          SKIP_PUBLIC_MIRROR=1 node scripts/generate-preview-qr.cjs
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
+          OVERBOLT_WATCH_VERSION_CODE: ${{ steps.versioning.outputs.watch_version_code }}
+          OVERBOLT_WATCH_VERSION_NAME: ${{ steps.versioning.outputs.watch_version_name }}
+          OVERBOLT_WATCH_DISPLAY_NAME: ${{ steps.versioning.outputs.watch_display_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
 
       - name: Set up JDK 21 (Required for Gradle 9 & AGP 9)
         uses: actions/setup-java@v6
@@ -145,12 +212,14 @@ jobs:
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Check for encrypted release signing secrets
@@ -173,6 +242,7 @@ jobs:
         env:
           OVERBOLT_VERSION_CODE: ${{ steps.versioning.outputs.version_code }}
           OVERBOLT_VERSION_NAME: ${{ steps.versioning.outputs.version_name }}
+          OVERBOLT_BUILD_UTC: ${{ steps.versioning.outputs.built_utc }}
           OVERBOLT_KEYSTORE_B64: ${{ secrets.OVERBOLT_KEYSTORE_B64 }}
           KEYSTORE_PATH: ${{ runner.temp }}/overbolt-release.jks
           STORE_PASSWORD: ${{ secrets.OVERBOLT_KEYSTORE_PASSWORD }}
@@ -191,18 +261,21 @@ jobs:
           ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
           rm -f "$KEYSTORE_PATH"
 
-      - name: Collect build outputs (Android + Amazfit Balance 2 Watch + QR)
+      - name: Collect build outputs (Android + Amazfit Balance 2 Watch + QR + Docs)
         run: |
           mkdir -p release-artifacts
-          cp app/build/outputs/apk/debug/*.apk release-artifacts/ || true
-          cp app/build/outputs/apk/release/*.apk release-artifacts/ || true
+          cp app/build/outputs/apk/debug/*.apk release-artifacts/OverBolt-OS-latest-debug.apk || true
+          cp app/build/outputs/apk/release/*.apk release-artifacts/OverBolt-OS-latest-release.apk || true
           cp app/build/outputs/bundle/release/*.aab release-artifacts/ || true
           cp watch/amazfit-balance-2/dist/OverBoltWrist-Amazfit-Balance2.zab release-artifacts/ || true
           cp watch/amazfit-balance-2/dist/OverBoltWrist-Balance2-zpk.zip release-artifacts/ || true
+          cp watch/amazfit-balance-2/dist/watch_build_info.json release-artifacts/ || true
           cp watch/amazfit-balance-2/dist/balance2-local-phone-qr.png release-artifacts/ || true
           cp watch/amazfit-balance-2/dist/balance2-zeus-preview-qr.png release-artifacts/ || true
           cp watch/amazfit-balance-2/dist/balance2-github-release-qr.png release-artifacts/ || true
           cp docs/OverBolt_OS_Showcase.pdf release-artifacts/ || true
+          cp docs/OverBolt_OS_Hardware_Assembly_Manual_v2.2_Public.pdf release-artifacts/ || true
+          cp docs/OverBolt_OS_Gemini_Neon_Live_Camera_Hardware_Coach.pdf release-artifacts/ || true
           ls -la release-artifacts/
 
       - name: Upload Release Artifacts
@@ -217,12 +290,25 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER_CODE: ${{ steps.versioning.outputs.version_code }}
+          VER_NAME: ${{ steps.versioning.outputs.version_name }}
+          WATCH_VER_CODE: ${{ steps.versioning.outputs.watch_version_code }}
+          WATCH_VER_NAME: ${{ steps.versioning.outputs.watch_version_name }}
+          BUILT_UTC: ${{ steps.versioning.outputs.built_utc }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
+          NOTES="Release ${VER_NAME}
+
+          - **OverBolt OS Version:** ${VER_NAME}
+          - **versionCode:** ${VER_CODE}
+          - **Watch Companion Version:** ${WATCH_VER_NAME} (watchVersionCode: ${WATCH_VER_CODE})
+          - **Built UTC:** ${BUILT_UTC}"
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "OverBolt OS $TAG_NAME" --notes "$NOTES" --latest
             gh release upload "$TAG_NAME" release-artifacts/* --clobber
           else
             gh release create "$TAG_NAME" release-artifacts/* \
               --title "OverBolt OS $TAG_NAME" \
-              --generate-notes
+              --notes "$NOTES" \
+              --latest
           fi

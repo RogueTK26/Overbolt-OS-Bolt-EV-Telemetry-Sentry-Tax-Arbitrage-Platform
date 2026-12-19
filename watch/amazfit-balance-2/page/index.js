@@ -11,7 +11,7 @@ import * as hmUI from '@zos/ui'
 import { Vibrator } from '@zos/sensor'
 import { push } from '@zos/router'
 import { BasePage } from '@zeppos/zml/base-page'
-import { COLORS, RPC, DEFAULTS } from '../shared/constants'
+import { COLORS, RPC, DEFAULTS, WATCH_BUILD } from '../shared/constants'
 import { getScreenLayout, enableWatchKeepAwake, releaseWatchKeepAwake } from '../shared/display'
 
 const vibrator = new Vibrator()
@@ -248,6 +248,17 @@ Page(
         }
       })
 
+      this.state.widgets.versionText = hmUI.createWidget(hmUI.widget.TEXT, {
+        x: L.sx(130),
+        y: L.sy(438),
+        w: L.sw(220),
+        h: L.sh(24),
+        text: `v${WATCH_BUILD.VERSION_NAME} (#${WATCH_BUILD.VERSION_CODE})`,
+        color: COLORS.DIM,
+        text_size: L.sf(14),
+        align_h: hmUI.align.CENTER_H
+      })
+
       if (cached) {
         this.renderStatus(cached)
       }
@@ -322,9 +333,24 @@ Page(
       } else if (!data.staleCache && dcfcStage === 1) {
         badge = '55% DCFC STEP-1 TAPER'
         badgeCol = COLORS.GOLD
+      } else if (!data.staleCache && data.watchUpdateAvailable) {
+        badge = `WATCH UPDATE READY: v${data.bundledWatchVersionName || 'NEW'}`
+        badgeCol = COLORS.GOLD
       }
       this.state.widgets.badgeText.setProperty(hmUI.prop.TEXT, badge)
       this.state.widgets.badgeText.setProperty(hmUI.prop.COLOR, badgeCol)
+
+      if (this.state.widgets.versionText) {
+        const updateSuffix = data.watchUpdateAvailable ? ' • UPDATE READY' : ''
+        this.state.widgets.versionText.setProperty(
+          hmUI.prop.TEXT,
+          `v${WATCH_BUILD.VERSION_NAME}${updateSuffix}`
+        )
+        this.state.widgets.versionText.setProperty(
+          hmUI.prop.COLOR,
+          data.watchUpdateAvailable ? COLORS.GOLD : COLORS.DIM
+        )
+      }
 
       // Trigger wrist buzz once per live DCFC stage escalation
       const app = getApp()

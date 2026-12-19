@@ -18,14 +18,18 @@ android {
     targetSdk = 36
     versionCode = (project.findProperty("overboltVersionCode") as String?)?.toIntOrNull()
       ?: System.getenv("OVERBOLT_VERSION_CODE")?.toIntOrNull()
-      ?: 1
+      ?: 2000
     versionName = (project.findProperty("overboltVersionName") as String?)
       ?: System.getenv("OVERBOLT_VERSION_NAME")
-      ?: "1.0"
+      ?: "2.2.0-local"
     val githubRepo = (project.findProperty("overboltGithubRepo") as String?)
       ?: System.getenv("GITHUB_REPOSITORY")
       ?: ""
+    val buildTimestampUtc = (project.findProperty("overboltBuildUtc") as String?)
+      ?: System.getenv("OVERBOLT_BUILD_UTC")
+      ?: "local"
     buildConfigField("String", "GITHUB_REPO", "\"${githubRepo.replace("\"", "")}\"")
+    buildConfigField("String", "BUILD_TIMESTAMP_UTC", "\"${buildTimestampUtc.replace("\"", "")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -77,7 +77,19 @@ data class WatchConnectivityStatus(
     val lastSource: String = "NONE",
     val lastEndpoint: String = "--",
     val lastPayloadSummary: String = "No watch data received yet",
+    val connectedWatchVersionCode: Int? = null,
+    val connectedWatchVersionName: String? = null,
+    val bundledWatchVersionCode: Int? = null,
+    val bundledWatchVersionName: String? = null,
+    val isWatchUpdateAvailable: Boolean = false,
     val recentReceipts: List<WatchReceiptEntry> = emptyList()
+)
+
+data class BundledWatchBuildInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val displayName: String,
+    val builtAtUtc: String
 )
 
 /**
@@ -118,8 +130,35 @@ class OverBoltWatchBridgeServer(
     private val _armedShiftState = MutableStateFlow(ArmedShiftState())
     val armedShiftState: StateFlow<ArmedShiftState> = _armedShiftState.asStateFlow()
 
-    private val _receiptStatus = MutableStateFlow(WatchConnectivityStatus())
+    private val cachedBundledWatchInfo: BundledWatchBuildInfo? by lazy { readBundledWatchBuildInfo() }
+
+    private val _receiptStatus = MutableStateFlow(
+        WatchConnectivityStatus(
+            bundledWatchVersionCode = cachedBundledWatchInfo?.versionCode,
+            bundledWatchVersionName = cachedBundledWatchInfo?.displayName ?: cachedBundledWatchInfo?.versionName
+        )
+    )
     val receiptStatus: StateFlow<WatchConnectivityStatus> = _receiptStatus.asStateFlow()
+
+    fun getBundledWatchBuildInfo(): BundledWatchBuildInfo? = cachedBundledWatchInfo
+
+    private fun readBundledWatchBuildInfo(): BundledWatchBuildInfo? {
+        return runCatching {
+            val raw = context.assets.open(WATCH_BUILD_INFO_ASSET_NAME)
+                .bufferedReader(StandardCharsets.UTF_8)
+                .use { it.readText() }
+            val json = JSONObject(raw)
+            val code = json.optInt("versionCode", 0)
+            val name = json.optString("versionName", "")
+            if (code <= 0 && name.isBlank()) null
+            else BundledWatchBuildInfo(
+                versionCode = code,
+                versionName = name,
+                displayName = json.optString("displayName", name).ifBlank { name },
+                builtAtUtc = json.optString("builtAtUtc", "local")
+            )
+        }.getOrNull()
+    }
 
     /**
      * Called when the Bolt EV shifts into Park inside the configured workplace geofence (or
@@ -332,12 +371,19 @@ class OverBoltWatchBridgeServer(
 
     private fun refreshSocketStateMeta(isRunningNow: Boolean, portNow: Int) {
         val hasToken = settingsProvider().watchBridgeToken.trim().isNotEmpty()
+        val bundled = cachedBundledWatchInfo
         synchronized(receiptLock) {
             _receiptStatus.update { cur ->
+                val watchCode = cur.connectedWatchVersionCode
+                val bundledCode = bundled?.versionCode
+                val updateReady = bundledCode != null && watchCode != null && bundledCode > watchCode
                 cur.copy(
                     isRunning = isRunningNow,
                     port = portNow,
-                    tokenConfigured = hasToken
+                    tokenConfigured = hasToken,
+                    bundledWatchVersionCode = bundledCode ?: cur.bundledWatchVersionCode,
+                    bundledWatchVersionName = bundled?.displayName ?: bundled?.versionName ?: cur.bundledWatchVersionName,
+                    isWatchUpdateAvailable = updateReady
                 )
             }
         }
@@ -352,9 +398,12 @@ class OverBoltWatchBridgeServer(
         isCommand: Boolean,
         isAuthFailure: Boolean,
         latencyMs: Long? = null,
+        watchVersionCode: Int? = null,
+        watchVersionName: String? = null,
         summary: String
     ) {
         val s = settingsProvider()
+        val bundled = cachedBundledWatchInfo
         val entry = WatchReceiptEntry(
             timestampEpochMs = timestampMs,
             source = source,
@@ -365,6 +414,10 @@ class OverBoltWatchBridgeServer(
         )
         synchronized(receiptLock) {
             _receiptStatus.update { cur ->
+                val nextWatchCode = watchVersionCode ?: cur.connectedWatchVersionCode
+                val nextWatchName = watchVersionName ?: cur.connectedWatchVersionName
+                val bundledCode = bundled?.versionCode ?: cur.bundledWatchVersionCode
+                val updateReady = bundledCode != null && nextWatchCode != null && bundledCode > nextWatchCode
                 cur.copy(
                     isRunning = _isRunning.value,
                     port = if (activePort > 0) activePort else s.watchBridgePort,
@@ -377,6 +430,11 @@ class OverBoltWatchBridgeServer(
                     lastSource = source,
                     lastEndpoint = "$method $endpoint",
                     lastPayloadSummary = summary,
+                    connectedWatchVersionCode = nextWatchCode,
+                    connectedWatchVersionName = nextWatchName,
+                    bundledWatchVersionCode = bundledCode,
+                    bundledWatchVersionName = bundled?.displayName ?: bundled?.versionName ?: cur.bundledWatchVersionName,
+                    isWatchUpdateAvailable = updateReady,
                     recentReceipts = (listOf(entry) + cur.recentReceipts).take(12)
                 )
             }
@@ -448,6 +506,8 @@ class OverBoltWatchBridgeServer(
             } else {
                 "ZEPP_HTTP"
             }
+            val headerWatchCode = headers["x-overbolt-watch-version-code"]?.toIntOrNull()?.takeIf { it > 0 }
+            val headerWatchName = headers["x-overbolt-watch-version-name"]?.takeIf { it.isNotBlank() }
 
             // Optional local shared-secret verification using constant-time digest equality
             val expectedToken = settingsProvider().watchBridgeToken.trim()
@@ -482,8 +542,9 @@ class OverBoltWatchBridgeServer(
 
             when {
                 method == "GET" && (path == "/api/watch/status" || path == "/watch/status" || path == "/status") -> {
-                    val statusPayload = buildStatusJson()
+                    val statusPayload = buildStatusJson(incomingWatchCode = headerWatchCode)
                     val socVal = statusPayload.optDouble("socPercent", 0.0)
+                    val versionTag = headerWatchName?.let { " • Watch v$it" }.orEmpty()
                     appendReceiptInternal(
                         timestampMs = nowMs,
                         source = reqSource,
@@ -492,7 +553,9 @@ class OverBoltWatchBridgeServer(
                         statusCode = 200,
                         isCommand = false,
                         isAuthFailure = false,
-                        summary = "Telemetry sync OK (SoC ${String.format(Locale.US, "%.1f%%", socVal)})"
+                        watchVersionCode = headerWatchCode,
+                        watchVersionName = headerWatchName,
+                        summary = "Telemetry sync OK (SoC ${String.format(Locale.US, "%.1f%%", socVal)}$versionTag)"
                     )
                     sendJson(sock, 200, "OK", statusPayload)
                 }
@@ -793,10 +856,13 @@ class OverBoltWatchBridgeServer(
         }
     }
 
-    private fun buildStatusJson(): JSONObject {
+    private fun buildStatusJson(incomingWatchCode: Int? = null): JSONObject {
         val t = telemetryProvider()
         val s = settingsProvider()
         val trip = latestTripProvider()
+        val bundled = cachedBundledWatchInfo
+        val effectiveWatchCode = incomingWatchCode ?: _receiptStatus.value.connectedWatchVersionCode
+        val watchUpdateAvailable = bundled != null && effectiveWatchCode != null && bundled.versionCode > effectiveWatchCode
 
         val soc = if (t.displayedSocPercent > 0.1) t.displayedSocPercent else 0.0
         val dcfcCliffStage = when {
@@ -840,6 +906,13 @@ class OverBoltWatchBridgeServer(
             put("highBandwidthModeEnabled", s.highBandwidthModeEnabled)
             put("armShift", _armedShiftState.value.armed)
             put("workSite", _armedShiftState.value.site.ifBlank { s.workGeofenceSiteLabel })
+            put("androidVersionCode", com.example.BuildConfig.VERSION_CODE)
+            put("androidVersionName", com.example.BuildConfig.VERSION_NAME)
+            if (bundled != null) {
+                put("bundledWatchVersionCode", bundled.versionCode)
+                put("bundledWatchVersionName", bundled.versionName)
+            }
+            put("watchUpdateAvailable", watchUpdateAvailable)
             if (trip != null) {
                 put("hasLastTrip", true)
                 put("lastTripId", trip.id)
@@ -926,7 +999,7 @@ class OverBoltWatchBridgeServer(
         writer.write("HTTP/1.1 204 No Content\r\n")
         writer.write("Access-Control-Allow-Origin: *\r\n")
         writer.write("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source\r\n")
+        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source, X-OverBolt-Watch-Version-Code, X-OverBolt-Watch-Version-Name\r\n")
         writer.write("Content-Length: 0\r\n")
         writer.write("Connection: close\r\n\r\n")
         writer.flush()
@@ -938,7 +1011,7 @@ class OverBoltWatchBridgeServer(
         writer.write("HTTP/1.1 $statusCode $statusText\r\n")
         writer.write("Content-Type: application/json; charset=utf-8\r\n")
         writer.write("Access-Control-Allow-Origin: *\r\n")
-        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source\r\n")
+        writer.write("Access-Control-Allow-Headers: Content-Type, X-OverBolt-Watch-Token, X-OverBolt-Ping-Source, X-OverBolt-Watch-Version-Code, X-OverBolt-Watch-Version-Name\r\n")
         writer.write("Content-Length: ${bodyBytes.size}\r\n")
         writer.write("Cache-Control: no-store\r\n")
         writer.write("Connection: close\r\n\r\n")
@@ -962,5 +1035,6 @@ class OverBoltWatchBridgeServer(
         private const val TAG = "OverBoltWatchBridge"
         const val WATCH_ZPK_ASSET_NAME = "OverBoltWrist-Balance2-zpk.zip"
         const val WATCH_LOCAL_QR_ASSET_NAME = "balance2-local-phone-qr.png"
+        const val WATCH_BUILD_INFO_ASSET_NAME = "watch_build_info.json"
     }
 }

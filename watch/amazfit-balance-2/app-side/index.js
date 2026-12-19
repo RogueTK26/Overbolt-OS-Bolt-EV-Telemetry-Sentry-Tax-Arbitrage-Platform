@@ -8,7 +8,7 @@
  * zero external tracking, settingsStorage offline caching, and optional direct ESP32-S3 fallback.
  */
 import { BaseSideService } from '@zeppos/zml/base-side'
-import { RPC, SETTINGS_KEYS, DEFAULTS } from '../shared/constants'
+import { RPC, SETTINGS_KEYS, DEFAULTS, WATCH_BUILD } from '../shared/constants'
 
 function getSetting(key, fallback = '') {
   try {
@@ -129,7 +129,11 @@ AppSideService(
         DEFAULTS.BRIDGE_URL
       )
       const token = getSetting(SETTINGS_KEYS.BRIDGE_TOKEN, '')
-      const headers = { 'Content-Type': 'application/json' }
+      const headers = {
+        'Content-Type': 'application/json',
+        'X-OverBolt-Watch-Version-Code': String(WATCH_BUILD.VERSION_CODE || 0),
+        'X-OverBolt-Watch-Version-Name': String(WATCH_BUILD.DISPLAY_NAME || WATCH_BUILD.VERSION_NAME || '')
+      }
       if (token) {
         headers['X-OverBolt-Watch-Token'] = token
       }
