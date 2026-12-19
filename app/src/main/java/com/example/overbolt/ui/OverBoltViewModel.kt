@@ -123,6 +123,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
     val currentAppVersionCode: Int = BuildConfig.VERSION_CODE
     val currentAppBuildUtc: String = BuildConfig.BUILD_TIMESTAMP_UTC
     val defaultBuildGithubRepo: String = BuildConfig.GITHUB_REPO
+    val installedSigningCertShort: String? = githubUpdater.getInstalledSigningCertShort(application)
 
     private val _githubUpdateState = MutableStateFlow<GitHubUpdateUiState>(GitHubUpdateUiState.Idle)
     val githubUpdateState: StateFlow<GitHubUpdateUiState> = _githubUpdateState.asStateFlow()
@@ -133,6 +134,9 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
 
     private val _downloadedUpdateApkFile = MutableStateFlow<File?>(null)
     val downloadedUpdateApkFile: StateFlow<File?> = _downloadedUpdateApkFile.asStateFlow()
+
+    private val _apkInstallError = MutableStateFlow<String?>(null)
+    val apkInstallError: StateFlow<String?> = _apkInstallError.asStateFlow()
 
     // --- Reactive Streams from Room & DataStore (initialized BEFORE coordinators/servers!) ---
     val telemetry: StateFlow<BoltLiveTelemetry> = obdClient.telemetry
@@ -1477,6 +1481,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             }
             // Persist the user's chosen repo (or fork) so future checks are 1-tap
             repository.updateSettings { it.copy(githubUpdateRepoSlug = normalized) }
+            _apkInstallError.value = null
             _githubUpdateState.value = GitHubUpdateUiState.Checking
             val result = githubUpdater.checkLatestRelease(
                 rawRepoSlug = normalized,
@@ -1511,6 +1516,7 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _apkDownloadProgress.value = 0
             _downloadedUpdateApkFile.value = null
+            _apkInstallError.value = null
             val app = getApplication<Application>()
             val downloadResult = githubUpdater.downloadApkToCache(
                 context = app,
@@ -1522,9 +1528,18 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             downloadResult.onSuccess { apkFile ->
                 _downloadedUpdateApkFile.value = apkFile
                 val installResult = githubUpdater.launchSystemApkInstaller(app, apkFile)
-                postStatus(installResult.getOrElse { "Installer launch failed: ${it.message}" })
+                installResult.onSuccess { msg ->
+                    _apkInstallError.value = null
+                    postStatus(msg)
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Unable to launch package installer."
+                    _apkInstallError.value = errMsg
+                    postStatus("Installer launch failed: $errMsg")
+                }
             }.onFailure { err ->
-                postStatus("APK download failed: ${err.message ?: "network error"}")
+                val errMsg = err.message ?: "network error"
+                _apkInstallError.value = "APK download failed: $errMsg"
+                postStatus("APK download failed: $errMsg")
             }
         }
     }
@@ -1540,7 +1555,14 @@ class OverBoltViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val res = githubUpdater.launchSystemApkInstaller(getApplication(), file)
-        postStatus(res.getOrElse { "Installer launch failed: ${it.message}" })
+        res.onSuccess { msg ->
+            _apkInstallError.value = null
+            postStatus(msg)
+        }.onFailure { err ->
+            val errMsg = err.message ?: "Unable to launch package installer."
+            _apkInstallError.value = errMsg
+            postStatus("Installer launch failed: $errMsg")
+        }
     }
 
     /**

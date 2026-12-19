@@ -117,7 +117,7 @@ jobs:
           if isinstance(arr, list):
               for r in arr:
                   blob = "\n".join([str(r.get("tag_name") or ""), str(r.get("name") or ""), str(r.get("body") or "")])
-                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*[:=]\s*(\d+)", blob, re.I):
+                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*(?:\*\*)?\s*[:=]\s*(?:\*\*)?\s*(\d+)", blob, re.I):
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_a = max(max_a, v)
@@ -125,7 +125,7 @@ jobs:
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_a = max(max_a, v)
-                  for m in re.finditer(r"watchVersionCode\s*[:=]\s*(\d+)", blob, re.I):
+                  for m in re.finditer(r"watchVersionCode\s*(?:\*\*)?\s*[:=]\s*(?:\*\*)?\s*(\d+)", blob, re.I):
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_w = max(max_w, v)
@@ -307,15 +307,22 @@ jobs:
         run: |
           git tag -f "$TAG_NAME" "${GITHUB_SHA}"
           git push -f origin "$TAG_NAME"
+          if [ -f "dist-latest/OverBolt-OS-latest-release.apk" ]; then
+            SIGNING_NOTE="✅ **Permanent Release Signing Active:** \`OverBolt-OS-latest-release.apk\` is signed with your configured repository keystore for seamless in-place updates on every push."
+          else
+            SIGNING_NOTE="⚠️ **Ephemeral Debug Signing Only:** \`OVERBOLT_KEYSTORE_*\` GitHub Secrets are not configured on this repo yet, so \`OverBolt-OS-latest-debug.apk\` uses a temporary per-run key (different key on every push). Add your own upload keystore to GitHub Repository Secrets once so CI publishes \`OverBolt-OS-latest-release.apk\` with one permanent key forever."
+          fi
+
           NOTES="Automatic incremental release from commit ${GITHUB_SHA:0:7}.
 
-          - **OverBolt OS Version:** ${VER_NAME}
-          - **versionCode:** ${VER_CODE}
+          - **OverBolt OS Version:** ${VER_NAME} (versionCode: ${VER_CODE})
           - **Watch Companion Version:** ${WATCH_VER_NAME} (watchVersionCode: ${WATCH_VER_CODE})
           - **Built UTC:** ${BUILT_UTC}
 
+          ${SIGNING_NOTE}
+
           **How to update OverBolt OS & Amazfit Balance 2:**
-          1. **Android Phone (In-App or Obtainium):** Open OverBolt OS -> **Vault** -> **Check GitHub for Updates** -> **Install Update** (or add this repo to **Obtainium**). Because \`versionCode: ${VER_CODE}\` increments monotonically on every push, newer builds always supersede older installs cleanly. *(Note: if upgrading from an older APK signed with a different debug key, export a Vault JSON backup once before uninstall/reinstall; configuring \`OVERBOLT_KEYSTORE_*\` secrets enables persistent signed \`OverBolt-OS-latest-release.apk\` updates.)*
+          1. **Android Phone (In-App or Obtainium):** Open OverBolt OS -> **Vault** -> **Check GitHub for Updates** -> **Install Update** (or add this repo to **Obtainium**). Because \`versionCode: ${VER_CODE}\` increments monotonically on every push, newer builds always supersede older installs cleanly when signed with the same keystore.
           2. **Amazfit Balance 2 Watch:** Open Zepp App -> Profile -> Amazfit Balance 2 -> Developer Mode -> Scan QR -> scan \`balance2-local-phone-qr.png\` (offline from phone APK at \`127.0.0.1:8765\`) or \`balance2-github-release-qr.png\`."
 
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then

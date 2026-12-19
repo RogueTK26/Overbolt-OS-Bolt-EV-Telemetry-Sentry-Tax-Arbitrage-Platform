@@ -498,6 +498,36 @@ class ExampleRobolectricTest {
         assertEquals(1004, olderSelected.remoteVersionCode)
         assertTrue(!olderSelected.isUpdateAvailable)
         assertTrue(olderSelected.isRemoteOlderThanInstalled)
+
+        // Markdown bold around colon (**versionCode:**) with NO -b tag suffix must NOT fall back to watchVersionCode
+        val markdownOnlyRelease = org.json.JSONObject().apply {
+            put("tag_name", "v2.2.6")
+            put("name", "OverBolt OS 2.2.6")
+            put("published_at", "2026-12-19T19:00:00Z")
+            put("prerelease", false)
+            put("draft", false)
+            put(
+                "body",
+                "- **OverBolt OS Version:** 2.2.6\n- **versionCode:** 179770999\n- **Watch Companion Version:** 2.2.6 (watchVersionCode: 3047999)"
+            )
+            put(
+                "assets",
+                org.json.JSONArray().put(
+                    org.json.JSONObject()
+                        .put("name", "OverBolt-OS-latest-release.apk")
+                        .put("browser_download_url", "https://github.com/example/repo/releases/download/v2.2.6/OverBolt-OS-latest-release.apk")
+                )
+            )
+        }
+        val markdownParsed = updater.selectBestReleaseFromJsonArray(
+            repoSlug = "example/repo",
+            arr = org.json.JSONArray().put(markdownOnlyRelease),
+            currentVersionCode = 1008,
+            currentVersionName = "0.1.8-alpha"
+        )
+        assertEquals(179770999, markdownParsed.remoteVersionCode)
+        assertEquals(3047999, markdownParsed.remoteWatchVersionCode)
+        assertEquals("OverBolt-OS-latest-release.apk", markdownParsed.preferredApkName)
     }
 
     @Test

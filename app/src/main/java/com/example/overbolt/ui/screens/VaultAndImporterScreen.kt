@@ -162,6 +162,7 @@ fun VaultAndImporterScreen(
     val githubUpdateState by viewModel.githubUpdateState.collectAsStateWithLifecycle()
     val apkDownloadProgress by viewModel.apkDownloadProgress.collectAsStateWithLifecycle()
     val downloadedApkFile by viewModel.downloadedUpdateApkFile.collectAsStateWithLifecycle()
+    val apkInstallError by viewModel.apkInstallError.collectAsStateWithLifecycle()
     val initialRepoSlug = settings.githubUpdateRepoSlug.ifBlank { viewModel.defaultBuildGithubRepo }
     var githubRepoDraft by remember(initialRepoSlug) { mutableStateOf(initialRepoSlug) }
 
@@ -259,7 +260,10 @@ fun VaultAndImporterScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates (GitHub) & Handbook PDF", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Installed: v${viewModel.currentAppVersionName} (code ${viewModel.currentAppVersionCode}) • Built ${viewModel.currentAppBuildUtc}",
+                            text = buildString {
+                                append("Installed: v${viewModel.currentAppVersionName} (code ${viewModel.currentAppVersionCode}) • Built ${viewModel.currentAppBuildUtc}")
+                                viewModel.installedSigningCertShort?.let { append(" • Key $it…") }
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = BoltElectricCyan
                         )
@@ -449,6 +453,47 @@ fun VaultAndImporterScreen(
                                         Icon(Icons.Default.InstallMobile, contentDescription = "Install Downloaded APK", modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Install Downloaded APK (${downloadedApkFile?.name.orEmpty()})", maxLines = 1)
+                                    }
+                                }
+                                apkInstallError?.let { installErr ->
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = FaultCrimson.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, ThermalAmber.copy(alpha = 0.8f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("apk_install_error_card")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = installErr,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ThermalAmber
+                                            )
+                                            if (installErr.contains("Signing key changed", ignoreCase = true)) {
+                                                Text(
+                                                    text = "Android blocks in-place updates between two different signing certificates to protect private databases. Back up your Vault JSON below before a one-time reinstall, or sign CI releases with your original upload keystore.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = CockpitTextSecondary
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        jsonBackupLauncher.launch("OverBolt_FullVault_Backup_$dateTag.json")
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .testTag("update_mismatch_backup_json_btn")
+                                                ) {
+                                                    Icon(Icons.Default.SaveAlt, contentDescription = "Export Vault JSON Backup", modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Export Full Vault Backup (.json)", maxLines = 1)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

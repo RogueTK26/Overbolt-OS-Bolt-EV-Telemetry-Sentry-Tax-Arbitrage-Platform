@@ -106,7 +106,7 @@ jobs:
           if isinstance(arr, list):
               for r in arr:
                   blob = "\n".join([str(r.get("tag_name") or ""), str(r.get("name") or ""), str(r.get("body") or "")])
-                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*[:=]\s*(\d+)", blob, re.I):
+                  for m in re.finditer(r"(?:^|[^A-Za-z])versionCode\s*(?:\*\*)?\s*[:=]\s*(?:\*\*)?\s*(\d+)", blob, re.I):
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_a = max(max_a, v)
@@ -114,7 +114,7 @@ jobs:
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_a = max(max_a, v)
-                  for m in re.finditer(r"watchVersionCode\s*[:=]\s*(\d+)", blob, re.I):
+                  for m in re.finditer(r"watchVersionCode\s*(?:\*\*)?\s*[:=]\s*(?:\*\*)?\s*(\d+)", blob, re.I):
                       v = int(m.group(1))
                       if v < 2147483000:
                           max_w = max(max_w, v)
@@ -299,8 +299,7 @@ jobs:
           TAG_NAME="${GITHUB_REF_NAME}"
           NOTES="Release ${VER_NAME}
 
-          - **OverBolt OS Version:** ${VER_NAME}
-          - **versionCode:** ${VER_CODE}
+          - **OverBolt OS Version:** ${VER_NAME} (versionCode: ${VER_CODE})
           - **Watch Companion Version:** ${WATCH_VER_NAME} (watchVersionCode: ${WATCH_VER_CODE})
           - **Built UTC:** ${BUILT_UTC}"
           if gh release view "$TAG_NAME" > /dev/null 2>&1; then

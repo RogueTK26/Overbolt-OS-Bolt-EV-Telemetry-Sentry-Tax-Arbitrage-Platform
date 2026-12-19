@@ -147,9 +147,15 @@ class GitHubReleaseUpdater {
         currentVersionCode: Int,
         currentVersionName: String
     ): GitHubReleaseUpdateInfo {
-        val versionCodeRegex = Regex("(?:^|[^A-Za-z])versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val versionCodeRegex = Regex(
+            "(?:^|[^A-Za-z])versionCode\\s*(?:\\*\\*)?\\s*[:=]\\s*(?:\\*\\*)?\\s*(\\d+)",
+            RegexOption.IGNORE_CASE
+        )
         val tagBuildCodeRegex = Regex("-b(\\d+)$")
-        val watchVersionCodeRegex = Regex("watchVersionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+        val watchVersionCodeRegex = Regex(
+            "watchVersionCode\\s*(?:\\*\\*)?\\s*[:=]\\s*(?:\\*\\*)?\\s*(\\d+)",
+            RegexOption.IGNORE_CASE
+        )
         val watchVersionNameRegex = Regex(
             "Watch Companion Version\\s*(?:\\*\\*)?\\s*:?\\s*(?:\\*\\*)?\\s*([^\\s(]+)",
             RegexOption.IGNORE_CASE
@@ -453,4 +459,21 @@ class GitHubReleaseUpdater {
             md.digest(sig.toByteArray()).joinToString("") { "%02X".format(it) }
         }.toSet()
     }
+
+    fun getInstalledSigningCertShort(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, flags)
+        }
+        extractSignerSha256Set(info).firstOrNull()?.take(10)
+    }.getOrNull()
 }
